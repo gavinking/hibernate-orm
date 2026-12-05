@@ -20,6 +20,7 @@ import org.hibernate.boot.spi.BootstrapContext;
 import org.hibernate.boot.spi.ClassLoaderAccess;
 import org.hibernate.boot.spi.MetadataBuildingContext;
 import org.hibernate.boot.spi.MetadataBuildingOptions;
+import org.hibernate.dialect.encryption.spi.EncryptionSupport;
 import org.hibernate.engine.config.spi.ConfigurationService;
 import org.hibernate.engine.jdbc.spi.JdbcServices;
 import org.hibernate.jpa.internal.MutableJpaComplianceImpl;
@@ -74,6 +75,7 @@ public class BootstrapContextImpl implements BootstrapContext {
 	private final ManagedTypeRepresentationResolver representationStrategySelector;
 	private final ConfigurationService configurationService;
 	private EncryptionKey encryptionKey;
+	private boolean encryptionSupportChecked;
 
 	private final ModelsContext modelsContext;
 
@@ -139,6 +141,14 @@ public class BootstrapContextImpl implements BootstrapContext {
 			encryptionKey = BootstrapContext.super.getEncryptionKey();
 		}
 		return encryptionKey;
+	}
+
+	@Override
+	public synchronized void checkEncryptionSupport(EncryptionSupport support) {
+		if ( !encryptionSupportChecked ) {
+			BootstrapContext.super.checkEncryptionSupport( support );
+			encryptionSupportChecked = true;
+		}
 	}
 
 	@Override

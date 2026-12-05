@@ -15,8 +15,10 @@ import org.hibernate.boot.model.relational.AuxiliaryDatabaseObject;
 import org.hibernate.boot.registry.StandardServiceRegistry;
 import org.hibernate.boot.registry.classloading.spi.ClassLoaderService;
 import org.hibernate.boot.scan.spi.Scanner;
-import org.hibernate.engine.config.spi.ConfigurationService;
+import org.hibernate.dialect.encryption.spi.EncryptionSupport;
+import org.hibernate.encryption.internal.EncryptionSupportCheck;
 import org.hibernate.encryption.spi.EncryptionKeyProvider;
+import org.hibernate.engine.config.spi.ConfigurationService;
 import org.hibernate.jpa.spi.MutableJpaCompliance;
 import org.hibernate.metamodel.spi.ManagedTypeRepresentationResolver;
 import org.hibernate.models.spi.ModelsContext;
@@ -107,6 +109,19 @@ public interface BootstrapContext {
 	@Internal
 	default EncryptionKey getEncryptionKey() {
 		return EncryptionKey.of( getServiceRegistry().requireService( EncryptionKeyProvider.class ) );
+	}
+
+	/**
+	 * Checks that the database supports encryption as required by the given
+	 * {@link EncryptionSupport}, using a connection obtained during bootstrap.
+	 * Called when an encrypted attribute is bound, so that mappings without
+	 * encrypted attributes do not require a connection.
+	 *
+	 * @since 8.1
+	 */
+	@Internal
+	default void checkEncryptionSupport(EncryptionSupport support) {
+		EncryptionSupportCheck.check( support, getServiceRegistry() );
 	}
 
 	/**

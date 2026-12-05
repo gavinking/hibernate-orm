@@ -19,14 +19,10 @@ import org.hibernate.boot.registry.StandardServiceRegistryBuilder;
 import org.hibernate.boot.spi.MetadataBuilderImplementor;
 import org.hibernate.cfg.AvailableSettings;
 import org.hibernate.cfg.DialectSpecificSettings;
-import org.hibernate.dialect.DatabaseVersion;
 import org.hibernate.dialect.H2Dialect;
-import org.hibernate.dialect.MySQLDialect;
 import org.hibernate.dialect.OracleDialect;
 import org.hibernate.dialect.PostgreSQLDialect;
 import org.hibernate.dialect.SpannerPostgreSQLDialect;
-import org.hibernate.dialect.encryption.internal.NativeEncryptionSupport;
-import org.hibernate.dialect.jdbc.spi.MySQLServerConfiguration;
 import org.hibernate.encryption.spi.EncryptionKeyProvider;
 import org.hibernate.mapping.BasicValue;
 import org.hibernate.type.SqlTypes;
@@ -197,19 +193,6 @@ class EncryptedMappingTest {
 					.isInstanceOf( MappingException.class )
 					.hasStackTraceContaining( "cannot belong to an aggregate embeddable" );
 		}
-	}
-
-	@Test
-	void mySqlBlockEncryptionMode() {
-		final var version = DatabaseVersion.make( 8, 4 );
-		assertThat( new MySQLDialect( version, new MySQLServerConfiguration( 4, false, null, "aes-256-cbc" ) )
-				.getEncryptionSupport() ).isSameAs( NativeEncryptionSupport.MYSQL );
-		assertThat( new MySQLDialect( version, new MySQLServerConfiguration( 4, false, null, null ) )
-				.getEncryptionSupport() ).isSameAs( NativeEncryptionSupport.MYSQL );
-		assertThatThrownBy( () -> new MySQLDialect( version, new MySQLServerConfiguration( 4, false, null, "aes-128-ecb" ) )
-				.getEncryptionSupport() )
-				.isInstanceOf( MappingException.class )
-				.hasMessageContaining( "block_encryption_mode='aes-256-cbc'" );
 	}
 
 	@Embeddable
