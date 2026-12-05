@@ -252,6 +252,7 @@ public class MappingModelCreationHelper {
 				isAttrFormula,
 				readExpr,
 				writeExpr,
+				value.getSelectables().get( 0 ).getValueTransformer(),
 				length,
 				arrayLength,
 				precision,
