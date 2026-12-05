@@ -3,30 +3,32 @@ package org.hibernate.sql.ast.internal.encryption;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 
-import org.hibernate.dialect.encryption.spi.EncryptionSupport.KeyMaterial;
+import jakarta.annotation.Nullable;
+
 import org.hibernate.engine.spi.SharedSessionContractImplementor;
 import org.hibernate.metamodel.mapping.JdbcMapping;
 import org.hibernate.sql.exec.spi.SessionJdbcParameter;
 
+/// Key material bound to a JDBC parameter, as either text or bytes.
 public class EncryptionKeyParameter extends SessionJdbcParameter {
-	private final EncryptionKey key;
-	private final KeyMaterial material;
+	private final @Nullable String text;
+	private final @Nullable byte[] bytes;
 
-	public EncryptionKeyParameter(JdbcMapping mapping, EncryptionKey key, KeyMaterial material) {
+	EncryptionKeyParameter(JdbcMapping mapping, @Nullable String text, @Nullable byte[] bytes) {
 		super( mapping );
-		this.key = key;
-		this.material = material;
+		this.text = text;
+		this.bytes = bytes;
 	}
 
 	@Override
 	public void bindSessionValue(PreparedStatement statement, int position,
 			SharedSessionContractImplementor session) throws SQLException {
 		// Deliberately bypass BasicBinder, which logs values at TRACE level.
-		if ( material == KeyMaterial.BASE64_KEY ) {
-			statement.setString( position, key.text() );
+		if ( text != null ) {
+			statement.setString( position, text );
 		}
 		else {
-			statement.setBytes( position, key.bytes( material ) );
+			statement.setBytes( position, bytes );
 		}
 	}
 }
