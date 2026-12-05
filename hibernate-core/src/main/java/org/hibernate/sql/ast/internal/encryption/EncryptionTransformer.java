@@ -1,6 +1,10 @@
 package org.hibernate.sql.ast.internal.encryption;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import org.hibernate.dialect.encryption.spi.EncryptionSupport;
+import org.hibernate.dialect.encryption.spi.EncryptionSupport.KeyMaterial;
 import org.hibernate.metamodel.mapping.ColumnValueTransformer;
 import org.hibernate.metamodel.mapping.JdbcMapping;
 import org.hibernate.query.sqm.produce.function.internal.PatternRenderer;
@@ -15,8 +19,9 @@ public final class EncryptionTransformer implements ColumnValueTransformer {
 	private final PatternRenderer encrypt;
 	private final PatternRenderer decrypt;
 	private final EncryptionKey key;
-	private final JdbcMapping keyType;
-	private final boolean binaryKey;
+	private final List<KeyMaterial> keyMaterial;
+	private final JdbcMapping textType;
+	private final JdbcMapping binaryType;
 
 	/// @param binary whether the plaintext is binary, rather than character, data
 	public EncryptionTransformer(
@@ -24,14 +29,10 @@ public final class EncryptionTransformer implements ColumnValueTransformer {
 		this.encrypt = new PatternRenderer( support.encryptPattern( binary ) );
 		this.decrypt = new PatternRenderer( support.decryptPattern( binary ) );
 		this.key = key;
-		this.binaryKey = support.binaryKey();
+		this.keyMaterial = support.getKeyMaterial();
 		final var registry = types.getBasicTypeRegistry();
-		if ( binaryKey ) {
-			this.keyType = registry.resolve( StandardBasicTypes.BINARY );
-		}
-		else {
-			this.keyType = registry.resolve( StandardBasicTypes.STRING );
-		}
+		this.textType = registry.resolve( StandardBasicTypes.STRING );
+		this.binaryType = registry.resolve( StandardBasicTypes.BINARY );
 	}
 
 	@Override
@@ -44,8 +45,15 @@ public final class EncryptionTransformer implements ColumnValueTransformer {
 		return new EncryptedExpression( value, encrypt, this );
 	}
 
-	/// A new parameter for the key, for each occurrence in a statement
-	EncryptionKeyParameter keyParameter() {
-		return new EncryptionKeyParameter( keyType, key, binaryKey );
+	/// The arguments of a pattern: the value followed by new parameters for
+	/// the key material, for each occurrence in a statement
+	List<Expression> arguments(Expression value) {
+		final List<Expression> arguments = new ArrayList<>( keyMaterial.size() + 1 );
+		arguments.add( value );
+		for ( var material : keyMaterial ) {
+			final var type = material == KeyMaterial.BASE64_KEY ? textType : binaryType;
+			arguments.add( new EncryptionKeyParameter( type, key, material ) );
+		}
+		return arguments;
 	}
 }

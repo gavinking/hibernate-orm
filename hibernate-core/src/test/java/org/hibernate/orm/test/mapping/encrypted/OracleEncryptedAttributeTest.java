@@ -2,11 +2,6 @@ package org.hibernate.orm.test.mapping.encrypted;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-import java.util.Base64;
-
-import javax.crypto.Cipher;
-import javax.crypto.spec.IvParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
 
 import jakarta.persistence.PersistenceException;
 
@@ -66,9 +61,10 @@ class OracleEncryptedAttributeTest {
 				}
 			} ) );
 			// Independently verify the algorithm, all 32 key bytes, UTF-8 conversion,
-			// padding, and the random prefix with the JDK's implementation.
-			assertThat( decrypt( ciphertext[0] ) ).isEqualTo( text.getBytes( StandardCharsets.UTF_8 ) );
-			assertThat( decrypt( ciphertext[1] ) ).isEqualTo( data );
+			// padding, the random prefix, and the MAC with the JDK's implementation.
+			assertThat( EncryptionTestSupport.decryptAuthenticated( ciphertext[0] ) )
+					.isEqualTo( text.getBytes( StandardCharsets.UTF_8 ) );
+			assertThat( EncryptionTestSupport.decryptAuthenticated( ciphertext[1] ) ).isEqualTo( data );
 		}
 	}
 
@@ -76,7 +72,8 @@ class OracleEncryptedAttributeTest {
 	void maximumRawValue(SessionFactoryScope scope) {
 		final int capacity = scope.getSessionFactory().getJdbcServices().getDialect()
 				.getTypeSizingProfile().maxVarbinaryLength();
-		final int maximumPlaintext = capacity / 16 * 16 - 17;
+		// allowing for the random prefix, the MAC, and at least one byte of padding
+		final int maximumPlaintext = capacity / 16 * 16 - 49;
 		final byte[] data = new byte[maximumPlaintext];
 		Arrays.fill( data, (byte) 0xff );
 		// Exercise the byte limit with multibyte text too.
@@ -104,14 +101,5 @@ class OracleEncryptedAttributeTest {
 					"select secret_text, secret_data from encrypted_secret where id=1", Object[].class ).getSingleResult();
 			assertThat( row ).containsExactly( null, null );
 		} );
-	}
-
-	private static byte[] decrypt(byte[] ciphertext) throws Exception {
-		final Cipher cipher = Cipher.getInstance( "AES/CBC/PKCS5Padding" );
-		cipher.init( Cipher.DECRYPT_MODE,
-				new SecretKeySpec( Base64.getDecoder().decode( EncryptedAttributeTest.KEY ), "AES" ),
-				new IvParameterSpec( new byte[16] ) );
-		final byte[] plaintext = cipher.doFinal( ciphertext );
-		return Arrays.copyOfRange( plaintext, 16, plaintext.length );
 	}
 }

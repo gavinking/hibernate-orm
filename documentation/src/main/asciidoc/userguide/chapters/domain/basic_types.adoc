@@ -2029,12 +2029,18 @@ If an encryption key is configured, Hibernate checks the mode of the connection 
 It does not check connections supplied by the application.
 
 Encryption is randomized, including each row of a bulk update or insert-select.
-For MySQL, MariaDB, and Oracle, Hibernate encrypts a fresh random 16-byte block followed by the value using CBC.
+For MySQL, MariaDB, and Oracle, which provide only unauthenticated AES-CBC, Hibernate stores the AES-256-CBC encryption, with a zero IV and PKCS#7 padding, of a fresh random 16-byte block, followed by the value, followed by the HMAC-SHA256 of the value.
 The first ciphertext block acts as an unpredictable IV for the remaining ciphertext; decryption discards the random prefix.
-These CBC formats provide confidentiality, without authenticating the ciphertext or detecting tampering.
+The HMAC key is the HMAC-SHA256 of the ASCII string `org.hibernate.encryption.mac`, keyed by the configured key, so that other applications can read and write the same format.
+
+Reading a ciphertext which was modified in the database, or which was encrypted with a different key, fails with an error on PostgreSQL, MySQL, MariaDB, and Oracle.
+On MySQL, the error is an invalid UUID passed to `UUID_TO_BIN()`, with the text `invalid ciphertext`, and on MariaDB, it is an invalid regular expression, which Hibernate uses because SQL offers no other way to raise an error from an expression.
+On Oracle, it is the error `DBMS_CRYPTO` raises for invalid padding.
+A ciphertext is not bound to its row or column, so copying a ciphertext from one encrypted column or row to another, including from an audit or history table, is not detected.
+Decryption on MySQL, MariaDB, and Oracle evaluates the database's decryption function several times for each value.
 
 On Oracle, ciphertext uses `RAW(2000)`, or `RAW(32767)` when the database has `MAX_STRING_SIZE=EXTENDED`.
-After allowing for the random prefix and padding, the maximum plaintext size is 1983 or 32735 bytes, respectively.
+After allowing for the random prefix, the MAC, and padding, the maximum plaintext size is 1951 or 32703 bytes, respectively.
 Strings are encoded as UTF-8 before encryption, so this is a byte limit, not a character limit.
 Larger values are rejected by the database. Empty strings and empty byte arrays become null, following Oracle's scalar value semantics.
 The application's database user must have `GRANT EXECUTE ON SYS.DBMS_CRYPTO TO application_user` granted by an administrator.
