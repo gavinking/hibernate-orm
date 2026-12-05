@@ -11,6 +11,7 @@ import org.hibernate.internal.util.config.ConfigurationHelper;
 import static org.hibernate.cfg.DialectSpecificSettings.MYSQL_BYTES_PER_CHARACTER;
 import static org.hibernate.cfg.DialectSpecificSettings.MYSQL_NO_BACKSLASH_ESCAPES;
 import static org.hibernate.cfg.EncryptionSettings.ENCRYPTION_KEY;
+import static org.hibernate.cfg.EncryptionSettings.ENCRYPTION_KEY_PROVIDER;
 import static org.hibernate.cfg.SchemaToolingSettings.STORAGE_ENGINE;
 import static org.hibernate.internal.util.config.ConfigurationHelper.getBoolean;
 import static org.hibernate.internal.util.config.ConfigurationHelper.getInt;
@@ -97,7 +98,8 @@ public class MySQLServerConfiguration {
 		// Only @Encrypted depends on the mode. Use a separate query, since
 		// older MariaDB versions do not have this variable.
 		String blockEncryptionMode = null;
-		if ( databaseMetaData != null && info.getConfigurationValues().containsKey( ENCRYPTION_KEY ) ) {
+		if ( databaseMetaData != null && ( info.getConfigurationValues().containsKey( ENCRYPTION_KEY )
+				|| info.getConfigurationValues().containsKey( ENCRYPTION_KEY_PROVIDER ) ) ) {
 			try ( var statement = databaseMetaData.getConnection().createStatement();
 					var resultSet = statement.executeQuery( "SELECT @@session.block_encryption_mode" ) ) {
 				if ( resultSet.next() ) {

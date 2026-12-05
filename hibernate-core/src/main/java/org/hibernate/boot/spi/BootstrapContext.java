@@ -16,6 +16,7 @@ import org.hibernate.boot.registry.StandardServiceRegistry;
 import org.hibernate.boot.registry.classloading.spi.ClassLoaderService;
 import org.hibernate.boot.scan.spi.Scanner;
 import org.hibernate.engine.config.spi.ConfigurationService;
+import org.hibernate.encryption.spi.EncryptionKeyProvider;
 import org.hibernate.jpa.spi.MutableJpaCompliance;
 import org.hibernate.metamodel.spi.ManagedTypeRepresentationResolver;
 import org.hibernate.models.spi.ModelsContext;
@@ -105,7 +106,7 @@ public interface BootstrapContext {
 	 */
 	@Internal
 	default EncryptionKey getEncryptionKey() {
-		return EncryptionKey.fromSettings( getConfigurationService().getSettings() );
+		return EncryptionKey.of( getServiceRegistry().requireService( EncryptionKeyProvider.class ) );
 	}
 
 	/**

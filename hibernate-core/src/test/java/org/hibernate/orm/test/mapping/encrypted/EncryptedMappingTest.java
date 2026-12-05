@@ -27,6 +27,7 @@ import org.hibernate.dialect.PostgreSQLDialect;
 import org.hibernate.dialect.SpannerPostgreSQLDialect;
 import org.hibernate.dialect.encryption.internal.NativeEncryptionSupport;
 import org.hibernate.dialect.jdbc.spi.MySQLServerConfiguration;
+import org.hibernate.encryption.spi.EncryptionKeyProvider;
 import org.hibernate.mapping.BasicValue;
 import org.hibernate.type.SqlTypes;
 import org.hibernate.testing.orm.junit.Jira;
@@ -87,6 +88,37 @@ class EncryptedMappingTest {
 				firstContext.release();
 				secondContext.release();
 			}
+		}
+	}
+
+	@Test
+	@Jira("https://hibernate.atlassian.net/browse/HHH-21358")
+	void keyProviderSetting() {
+		for ( Object provider : new Object[] {
+				EncryptedKeyProviderTest.KeyProvider.class.getName(),
+				EncryptedKeyProviderTest.KeyProvider.class,
+				new EncryptedKeyProviderTest.KeyProvider()
+		} ) {
+			try ( var registry = builder()
+					.applySetting( AvailableSettings.ENCRYPTION_KEY, "" )
+					.applySetting( AvailableSettings.ENCRYPTION_KEY_PROVIDER, provider )
+					.build() ) {
+				final var metadata = new MetadataSources( registry )
+						.addAnnotatedClass( EncryptedAttributeTest.Secret.class ).buildMetadata();
+				assertThat( metadata.getEntityBinding( EncryptedAttributeTest.Secret.class.getName() ) ).isNotNull();
+			}
+		}
+	}
+
+	@Test
+	@Jira("https://hibernate.atlassian.net/browse/HHH-21358")
+	void keyProviderSuppliesWrongSize() {
+		final EncryptionKeyProvider provider = () -> new byte[16];
+		try ( var registry = builder().applySetting( AvailableSettings.ENCRYPTION_KEY_PROVIDER, provider ).build() ) {
+			assertThatThrownBy( () -> new MetadataSources( registry )
+					.addAnnotatedClass( EncryptedAttributeTest.Secret.class ).buildMetadata() )
+					.isInstanceOf( MappingException.class )
+					.hasStackTraceContaining( "supplied a 16-byte key" );
 		}
 	}
 

@@ -2010,6 +2010,21 @@ The setting takes a cryptographic key, not a human-chosen password.
 Every application reading the same encrypted data must use the same key.
 Hibernate passes the key as a JDBC parameter and excludes it from its bind-value logging.
 
+Alternatively, an `EncryptionKeyProvider` may supply the key, for example, from a key management service.
+Specify the implementation using `hibernate.encryption.key_provider`, or register it with the service registry.
+
+[source,java]
+----
+public class VaultKeyProvider implements EncryptionKeyProvider {
+    @Override
+    public byte[] getKey() {
+        return vault.readKey( "hibernate" ); // 32 random bytes
+    }
+}
+----
+
+Hibernate requests the key once, during bootstrap, and only when the mapping has an encrypted attribute.
+
 [cols="1,2",options="header"]
 |===
 |Database |Requirements and behavior
