@@ -4,13 +4,12 @@ import org.hibernate.AnnotationException;
 import org.hibernate.annotations.Encrypted;
 import org.hibernate.binder.AttributeBinder;
 import org.hibernate.boot.spi.MetadataBuildingContext;
+import org.hibernate.engine.jdbc.Size;
 import org.hibernate.mapping.BasicValue;
 import org.hibernate.mapping.Column;
 import org.hibernate.mapping.PersistentClass;
 import org.hibernate.mapping.Property;
 import org.hibernate.sql.ast.internal.encryption.EncryptionTransformer;
-
-import static org.hibernate.type.SqlTypes.LONG32VARBINARY;
 
 public class EncryptedBinder implements AttributeBinder<Encrypted> {
 	@Override
@@ -58,9 +57,11 @@ public class EncryptedBinder implements AttributeBinder<Encrypted> {
 		}
 		final var key = context.getBootstrapContext().getEncryptionKey();
 		// The JDBC type describes the plaintext, the column the ciphertext
-		column.setSqlTypeCode( LONG32VARBINARY );
+		final int columnTypeCode = support.getColumnTypeCode();
+		column.setSqlTypeCode( columnTypeCode );
 		if ( column.getSqlType() == null ) {
-			column.setSqlType( types.getDdlTypeRegistry().getTypeName( LONG32VARBINARY, dialect ) );
+			column.setSqlType( types.getDdlTypeRegistry().getTypeName( columnTypeCode,
+					Size.length( dialect.getTypeSizingProfile().maxVarbinaryLength() ), null ) );
 		}
 		column.setValueTransformer( new EncryptionTransformer( support, key, javaType == byte[].class, types ) );
 	}

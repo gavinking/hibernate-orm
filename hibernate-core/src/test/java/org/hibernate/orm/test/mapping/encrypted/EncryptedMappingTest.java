@@ -15,9 +15,11 @@ import org.hibernate.boot.MetadataSources;
 import org.hibernate.boot.registry.StandardServiceRegistryBuilder;
 import org.hibernate.boot.spi.MetadataBuilderImplementor;
 import org.hibernate.cfg.AvailableSettings;
+import org.hibernate.cfg.DialectSpecificSettings;
 import org.hibernate.dialect.DatabaseVersion;
 import org.hibernate.dialect.H2Dialect;
 import org.hibernate.dialect.MySQLDialect;
+import org.hibernate.dialect.OracleDialect;
 import org.hibernate.dialect.PostgreSQLDialect;
 import org.hibernate.dialect.SpannerPostgreSQLDialect;
 import org.hibernate.dialect.encryption.internal.NativeEncryptionSupport;
@@ -31,6 +33,24 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class EncryptedMappingTest {
+	@Test
+	void oracleRawStorage() {
+		for ( boolean extended : new boolean[] { false, true } ) {
+			try ( var registry = builder()
+					.applySetting( AvailableSettings.DIALECT, OracleDialect.class.getName() )
+					.applySetting( DialectSpecificSettings.ORACLE_EXTENDED_STRING_SIZE, extended ).build() ) {
+				final var metadata = new MetadataSources( registry )
+						.addAnnotatedClass( EncryptedAttributeTest.Secret.class ).buildMetadata();
+				final var entity = metadata.getEntityBinding( EncryptedAttributeTest.Secret.class.getName() );
+				for ( String name : new String[] { "text", "data" } ) {
+					final var column = entity.getProperty( name ).getValue().getColumns().get( 0 );
+					assertThat( column.getSqlTypeCode() ).isEqualTo( SqlTypes.VARBINARY );
+					assertThat( column.getSqlType() ).isEqualTo( extended ? "raw(32767)" : "raw(2000)" );
+				}
+			}
+		}
+	}
+
 	@Test
 	void binaryStorage() {
 		try ( var registry = builder().build() ) {

@@ -2016,6 +2016,7 @@ Hibernate passes the key as a JDBC parameter and excludes it from its bind-value
 |PostgreSQL |Install the `pgcrypto` extension in a schema on the connection's search path. Uses `pgp_sym_encrypt` and `pgp_sym_decrypt` with AES-256.
 |MySQL |Uses built-in AES functions. Every connection must use `block_encryption_mode='aes-256-cbc'`, as described below.
 |MariaDB 11.2 or newer |Uses built-in AES functions with an explicit `aes-256-cbc` argument.
+|Oracle |Uses the RAW functions of `DBMS_CRYPTO` with AES-256-CBC and PKCS padding. Requires `EXECUTE` permission on `SYS.DBMS_CRYPTO`; no custom database objects are needed.
 |SQL Server 2017 or newer |Uses `EncryptByPassPhrase` and `DecryptByPassPhrase`. A random 16-byte prefix ensures separate encryption for each row in bulk statements. Ciphertext is limited to 8000 bytes, including this prefix and encryption overhead.
 |===
 
@@ -2028,9 +2029,15 @@ If an encryption key is configured, Hibernate checks the mode of the connection 
 It does not check connections supplied by the application.
 
 Encryption is randomized, including each row of a bulk update or insert-select.
-For MySQL and MariaDB, Hibernate encrypts a fresh random 16-byte block followed by the value using CBC.
+For MySQL, MariaDB, and Oracle, Hibernate encrypts a fresh random 16-byte block followed by the value using CBC.
 The first ciphertext block acts as an unpredictable IV for the remaining ciphertext; decryption discards the random prefix.
 These CBC formats provide confidentiality, without authenticating the ciphertext or detecting tampering.
+
+On Oracle, ciphertext uses `RAW(2000)`, or `RAW(32767)` when the database has `MAX_STRING_SIZE=EXTENDED`.
+After allowing for the random prefix and padding, the maximum plaintext size is 1983 or 32735 bytes, respectively.
+Strings are encoded as UTF-8 before encryption, so this is a byte limit, not a character limit.
+Larger values are rejected by the database. Empty strings and empty byte arrays become null, following Oracle's scalar value semantics.
+The application's database user must have `GRANT EXECUTE ON SYS.DBMS_CRYPTO TO application_user` granted by an administrator.
 
 Hibernate generates a binary column with sufficient capacity for encryption overhead.
 An explicit `columnDefinition` must specify a suitable binary type.

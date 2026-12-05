@@ -20,6 +20,7 @@ import org.hibernate.cfg.AvailableSettings;
 import org.hibernate.dialect.MariaDBDialect;
 import org.hibernate.dialect.MySQLDialect;
 import org.hibernate.dialect.PostgreSQLDialect;
+import org.hibernate.dialect.OracleDialect;
 import org.hibernate.dialect.SQLServerDialect;
 import org.hibernate.testing.orm.junit.Jira;
 import org.hibernate.testing.orm.junit.DialectFeatureChecks;
@@ -43,6 +44,7 @@ import static org.hibernate.annotations.OptimisticLockType.DIRTY;
 
 @Jira("https://hibernate.atlassian.net/browse/HHH-21358")
 @RequiresDialectFeature(feature = DialectFeatureChecks.SupportsEncryption.class)
+@RequiresDialect(OracleDialect.class)
 @RequiresDialect(PostgreSQLDialect.class)
 @RequiresDialect(value = MySQLDialect.class, matchSubTypes = false)
 @RequiresDialect(value = MariaDBDialect.class, majorVersion = 11, minorVersion = 2)
@@ -88,8 +90,14 @@ public class EncryptedAttributeTest {
 		scope.inTransaction( session -> {
 			assertThat( session.find( Secret.class, 1 ).text ).isEqualTo( TEXT );
 			assertThat( session.find( Secret.class, 1 ).data ).isEqualTo( BYTES );
-			assertThat( session.find( Secret.class, 3 ).text ).isEmpty();
-			assertThat( session.find( Secret.class, 3 ).data ).isEmpty();
+			if ( scope.getSessionFactory().getJdbcServices().getDialect() instanceof OracleDialect ) {
+				assertThat( session.find( Secret.class, 3 ).text ).isNull();
+				assertThat( session.find( Secret.class, 3 ).data ).isNull();
+			}
+			else {
+				assertThat( session.find( Secret.class, 3 ).text ).isEmpty();
+				assertThat( session.find( Secret.class, 3 ).data ).isEmpty();
+			}
 			assertThat( session.find( Secret.class, 4 ).text ).isNull();
 			assertThat( session.find( Secret.class, 4 ).data ).isNull();
 			assertThat( session.find( Secret.class, 5 ).text ).isEqualTo( TEXT.repeat( 40 ) );

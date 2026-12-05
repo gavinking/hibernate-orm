@@ -3,10 +3,20 @@ package org.hibernate.dialect.encryption.spi;
 import org.hibernate.Incubating;
 import org.hibernate.SPI;
 
-/** Native SQL encryption patterns: {@code ?1} is the value and {@code ?2} the key. */
+import static org.hibernate.type.SqlTypes.LONG32VARBINARY;
+
+/**
+ * Native SQL encryption patterns: {@code ?1} is the value and {@code ?2} the key.
+ * A pattern may refer to the value more than once.
+ */
 @Incubating(since = "8.1")
 @SPI({ SPI.Role.USE, SPI.Role.IMPLEMENT, SPI.Role.SUPPLY })
 public interface EncryptionSupport {
+
+	/** The {@linkplain org.hibernate.type.SqlTypes SQL type code} of the column storing the ciphertext. */
+	default int getColumnTypeCode() {
+		return LONG32VARBINARY;
+	}
 
 	String encryptPattern(boolean binary);
 
