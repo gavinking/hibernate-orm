@@ -105,8 +105,11 @@ public class RestrictedCollectionFetchTests {
 							"select o from Owner o " + join + " o." + collection + " e", Owner.class )
 					.setHint( "jakarta.persistence.fetchgraph", graph )
 					.getResultList();
-			assertThat( owners ).hasSize( 1 );
+			// the owner once for each element which the query joins, and the
+			// collection which the graph fetches holds each element once
+			assertThat( owners ).hasSize( 2 );
 			final Owner owner = owners.get( 0 );
+			assertThat( owners.get( 1 ) ).isSameAs( owner );
 			final List<?> elements = switch ( collection ) {
 				case "tags" -> owner.tags;
 				case "labels" -> owner.labels;

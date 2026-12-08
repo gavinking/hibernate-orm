@@ -34,6 +34,9 @@ import org.hibernate.sql.exec.internal.OffsetJdbcParameter;
 import org.hibernate.sql.exec.spi.JdbcParameterBindings;
 import org.hibernate.sql.exec.spi.JdbcParametersList;
 import org.hibernate.sql.exec.spi.JdbcSelect;
+import org.hibernate.sql.results.graph.DomainResult;
+import org.hibernate.sql.results.graph.instantiation.internal.ArgumentDomainResult;
+import org.hibernate.sql.results.graph.instantiation.internal.DynamicInstantiationResultImpl;
 import org.hibernate.sql.results.internal.RowTransformerArrayImpl;
 import org.hibernate.sql.results.internal.RowTransformerCheckingImpl;
 import org.hibernate.sql.results.internal.RowTransformerConstructorImpl;
@@ -87,7 +90,6 @@ public class ConcreteSqmSelectQueryPlan<R> implements SelectQueryPlan<R> {
 		this.sqm = sqm;
 		this.domainParameterXref = domainParameterXref;
 
-		final boolean producesUniqueResults = sqm.producesUniqueResults();
 		// A fetched collection never multiplies the results of such a query
 		final boolean mergesRepeatedEntities = sqm.mergesRepeatedEntities();
 		RowTransformer<R> precomputedRowTransformer;
@@ -154,7 +156,10 @@ public class ConcreteSqmSelectQueryPlan<R> implements SelectQueryPlan<R> {
 										? rowTransformer
 										: determineRowTransformer( sqm, resultType, tupleMetadata, options ),
 						(Class<R>) executionContext.getResultType(),
-						producesUniqueResults && !containsCollectionFetches( sqmInterpretation.statement() )
+						// Each row is a result, unless the query fetches a collection, and
+						// the rows are not numbered, so that rows of a result are merged.
+						// See CollectionFetchPaginationQueryTransformer.
+						!containsCollectionFetches( sqmInterpretation.statement() )
 								? ListResultsConsumer.UniqueSemantic.NONE
 								: mergesRepeatedEntities
 										? ListResultsConsumer.UniqueSemantic.MERGE
@@ -201,12 +206,29 @@ public class ConcreteSqmSelectQueryPlan<R> implements SelectQueryPlan<R> {
 	private static boolean containsCollectionFetches(SelectStatement statement) {
 		// The resolved fetch graph also includes collection joins added by fetch profiles.
 		for ( var result : statement.getDomainResultDescriptors() ) {
-			final var fetchParent = result.asFetchParent();
-			if ( fetchParent != null && fetchParent.containsCollectionFetches() ) {
+			if ( containsCollectionFetches( result ) ) {
 				return true;
 			}
 		}
 		return false;
+	}
+
+	private static boolean containsCollectionFetches(DomainResult<?> result) {
+		if ( result instanceof ArgumentDomainResult<?> argumentResult ) {
+			return containsCollectionFetches( argumentResult.getDomainResult() );
+		}
+		else if ( result instanceof DynamicInstantiationResultImpl<?> instantiationResult ) {
+			for ( var argumentResult : instantiationResult.getArgumentResults() ) {
+				if ( containsCollectionFetches( argumentResult ) ) {
+					return true;
+				}
+			}
+			return false;
+		}
+		else {
+			final var fetchParent = result.asFetchParent();
+			return fetchParent != null && fetchParent.containsCollectionFetches();
+		}
 	}
 
 	private static int resultCountEstimate(

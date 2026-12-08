@@ -56,8 +56,10 @@ public class StatelessSessionIdentityReuseTest {
 			List<Document> documents = session.createQuery(
 					"select d from IdentityDocument d left join d.chapters c order by c.id", Document.class
 			).getResultList();
-			assertEquals( 1, documents.size() );
+			// once for each chapter, and the same instance each time
+			assertEquals( 2, documents.size() );
 			assertEquals( 1L, documents.get( 0 ).id );
+			assertSame( documents.get( 0 ), documents.get( 1 ) );
 			assertFalse( Hibernate.isInitialized( documents.get( 0 ).chapters ) );
 		} );
 	}

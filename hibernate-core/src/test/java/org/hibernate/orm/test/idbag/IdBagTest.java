@@ -79,8 +79,9 @@ public class IdBagTest {
 					session.persist( plebs );
 					session.persist( admins );
 
+					// once for each group
 					List l = session.createQuery( "from User u join u.groups g", User.class ).list();
-					assertEquals( 1, l.size() );
+					assertEquals( 2, l.size() );
 
 					session.clear();
 

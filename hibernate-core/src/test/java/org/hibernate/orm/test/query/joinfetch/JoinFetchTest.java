@@ -91,6 +91,7 @@ public class JoinFetchTest {
 			Root<Item> root = criteria.from( Item.class );
 			root.join( "bids" );
 			root.join( "comments" );
+			criteria.distinct( true );
 
 			Item i1 = s.createQuery( criteria ).uniqueResult();
 //					Item i1 = (Item) s.createCriteria( Item.class )from

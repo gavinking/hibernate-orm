@@ -59,7 +59,8 @@ public class EntityWithCollectionReloadCacheTest {
 						.setParameter( "subject", subject )
 						.setCacheable( true )
 						.getResultList();
-				assertThat( resultList ).hasSize( subject.equals( "MATH" ) ? 5 : 4 ).allSatisfy( tuple -> {
+				// one result for each demand, even for a student with two majors
+				assertThat( resultList ).hasSize( subject.equals( "MATH" ) ? 4 : 3 ).allSatisfy( tuple -> {
 					assertThat( tuple.get( 1, Course.class ).getSubject().getName() ).isEqualTo( subject );
 					assertThat( tuple.get( 2, Student.class ).getMajors() ).matches( Hibernate::isInitialized );
 				} );

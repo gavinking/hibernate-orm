@@ -2202,14 +2202,16 @@ public class ASTParserLoadingTest {
 
 					verifyAnimalZooSelection( q );
 
+					// the zoo of each animal
 					List<Zoo> zoos = q.list();
-					assertThat( zoos.size() ).isEqualTo( 2 );
+					assertThat( zoos.size() ).isEqualTo( 3 );
 					assertThat( zoos.get( 0 ).getName() ).isEqualTo( otherZoo.getName() );
 					assertThat( zoos.get( 0 ).getMammals().size() ).isEqualTo( 2 );
 					assertThat( zoos.get( 0 ).getAnimals().size() ).isEqualTo( 2 );
-					assertThat( zoos.get( 1 ).getName() ).isEqualTo( zoo.getName() );
-					assertThat( zoos.get( 1 ).getMammals().size() ).isEqualTo( 1 );
-					assertThat( zoos.get( 1 ).getAnimals().size() ).isEqualTo( 1 );
+					assertThat( zoos.get( 1 ) ).isSameAs( zoos.get( 0 ) );
+					assertThat( zoos.get( 2 ).getName() ).isEqualTo( zoo.getName() );
+					assertThat( zoos.get( 2 ).getMammals().size() ).isEqualTo( 1 );
+					assertThat( zoos.get( 2 ).getAnimals().size() ).isEqualTo( 1 );
 				}
 		);
 	}
@@ -3556,13 +3558,14 @@ public class ASTParserLoadingTest {
 
 		scope.inTransaction(
 				session -> {
+					// each animal once for each animal
 					List results = session.createQuery( "select a from Animal a, Animal b order by a.id", Animal.class )
 							.setTupleTransformer( (tuple, aliases) -> tuple[0] )
 							.list();
-					assertThat( results.size() ).as( "Incorrect result size" ).isEqualTo( 2 );
+					assertThat( results.size() ).as( "Incorrect result size" ).isEqualTo( 4 );
 					assertThat( results.get( 0 ) ).as( "Incorrect return type" ).isInstanceOf( Animal.class );
 					Animal firstAnimal = (Animal) results.get( 0 );
-					Animal secondAnimal = (Animal) results.get( 1 );
+					Animal secondAnimal = (Animal) results.get( 2 );
 					assertThat( firstAnimal.getDescription() ).isEqualTo( "Mammal #1" );
 					assertThat( secondAnimal.getDescription() ).isEqualTo( "Mammal #2" );
 				}

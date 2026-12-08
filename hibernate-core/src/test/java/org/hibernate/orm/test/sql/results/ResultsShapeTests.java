@@ -86,8 +86,8 @@ public class ResultsShapeTests {
 		scope.inTransaction( (session) -> {
 			final String hql = "select o from LineItem i join i.order o";
 			final List<Order> orders = session.createQuery( hql, Order.class ).list();
-			// because we select the entity and specify it as the result type, the results are de-duped
-			assertThat( orders ).hasSize( 2 );
+			// the order of each line item, even when it repeats an order
+			assertThat( orders ).hasSize( 3 );
 			assertThat( orders.get( 0 ) ).isInstanceOf( Order.class );
 			assertThat( orders.get( 1 ) ).isInstanceOf( Order.class );
 		} );
@@ -98,7 +98,7 @@ public class ResultsShapeTests {
 		scope.inTransaction( (session) -> {
 			final String hql = "select o from LineItem i join i.order o";
 			final List<Object[]> orders = session.createQuery( hql, Object[].class ).list();
-			// because we select the entity again, but here specify the full array as the result type - the results are not de-duped
+			// the order of each line item
 			assertThat( orders ).hasSize( 3 );
 			assertThat( orders.get( 0 ) ).isInstanceOf( Object[].class );
 			assertThat( orders.get( 1 ) ).isInstanceOf( Object[].class );
@@ -110,7 +110,7 @@ public class ResultsShapeTests {
 		scope.inTransaction( (session) -> {
 			final String hql = "select o from LineItem i join i.order o";
 			final List<Tuple> orders = session.createQuery( hql, Tuple.class ).list();
-			// Tuple is a special case or Object[] - not de-duped
+			// the order of each line item
 			assertThat( orders ).hasSize( 3 );
 			assertThat( orders.get( 0 ) ).isInstanceOf( Tuple.class );
 			assertThat( orders.get( 1 ) ).isInstanceOf( Tuple.class );
@@ -149,8 +149,8 @@ public class ResultsShapeTests {
 			final List<Order> orders = session.createQuery( hql, Order.class )
 					.setTupleTransformer( (tuple, aliases) -> (Order) tuple[ 0 ] )
 					.list();
-			// only 2 orders
-			assertThat( orders ).hasSize( 2 );
+			// the order of each line item
+			assertThat( orders ).hasSize( 3 );
 			assertThat( orders.get( 0 ) ).isInstanceOf( Order.class );
 			assertThat( orders.get( 1 ) ).isInstanceOf( Order.class );
 		} );
@@ -160,8 +160,8 @@ public class ResultsShapeTests {
 			final List<Order> orders = session.createQuery( hql, Order.class )
 					.setTupleTransformer( (tuple, aliases) -> (Order) tuple[ 0 ] )
 					.list();
-			// only 2 orders
-			assertThat( orders ).hasSize( 2 );
+			// the order of each line item
+			assertThat( orders ).hasSize( 3 );
 			assertThat( orders.get( 0 ) ).isInstanceOf( Order.class );
 			assertThat( orders.get( 1 ) ).isInstanceOf( Order.class );
 		} );
@@ -213,7 +213,7 @@ public class ResultsShapeTests {
 			final List<Order> orders = session.createQuery( hql, Order.class )
 					.setTupleTransformer( (tuple, aliases) -> (Order) tuple[0] )
 					.list();
-			assertThat( orders ).hasSize( 2 );
+			assertThat( orders ).hasSize( 3 );
 			assertThat( orders.get( 0 ) ).isInstanceOf( Order.class );
 			assertThat( orders.get( 1 ) ).isInstanceOf( Order.class );
 		} );
@@ -222,7 +222,7 @@ public class ResultsShapeTests {
 			final List<Order> orders = session.createQuery( hql, Order.class )
 					.setTupleTransformer( (tuple, aliases) -> (Order) tuple[ 0 ] )
 					.list();
-			assertThat( orders ).hasSize( 2 );
+			assertThat( orders ).hasSize( 3 );
 			assertThat( orders.get( 0 ) ).isInstanceOf( Order.class );
 			assertThat( orders.get( 1 ) ).isInstanceOf( Order.class );
 		} );

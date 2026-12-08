@@ -211,8 +211,7 @@ public class SqmQuerySpec<T> extends SqmQueryPart<T>
 	 * When nothing in its from clause multiplies its rows, but for the entities
 	 * themselves, and whatever they are navigated from, such rows can't be told
 	 * apart but for the elements of fetched collections, and so they are merged
-	 * into one result, just as a list of the entities themselves holds each
-	 * instance once.
+	 * into one result when the rows of the query are not numbered.
 	 */
 	@Override
 	public boolean mergesRepeatedEntities() {
@@ -409,6 +408,61 @@ public class SqmQuerySpec<T> extends SqmQueryPart<T>
 			} );
 			return selected[0];
 		}
+	}
+
+	/**
+	 * Does the select clause of this query refer to an element of a collection
+	 * which it fetches? Then the fetch join determines the results of the query,
+	 * just like an ordinary join, since each element is a distinct result.
+	 */
+	public boolean selectsElementOfFetchedCollection() {
+		final boolean[] selected = { false };
+		final var visitor = new SqmPathVisitor( path -> {
+			for ( SqmPath<?> current = path; current != null; current = navigatedFrom( current ) ) {
+				if ( current instanceof SqmAttributeJoin<?, ?> join
+						&& join.isFetched() && join.getAttribute().isCollection() ) {
+					selected[0] = true;
+				}
+			}
+		} );
+		for ( var selection : selectClause.getSelections() ) {
+			selection.getSelectableNode().accept( visitor );
+		}
+		return selected[0];
+	}
+
+	/**
+	 * Does this query join an association of an element of a collection which it
+	 * fetches? Then the fetch join determines the rows of the ordinary join, just
+	 * like an ordinary join.
+	 */
+	public boolean joinsFromFetchedCollection() {
+		for ( var root : getFromClause().getRoots() ) {
+			if ( joinsFromFetchedCollection( root, false ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean joinsFromFetchedCollection(@Nonnull SqmFrom<?, ?> from, boolean fetchedCollection) {
+		for ( var join : from.getSqmJoins() ) {
+			final boolean fetched = join instanceof SqmAttributeJoin<?, ?> attributeJoin && attributeJoin.isFetched();
+			if ( fetchedCollection && !fetched ) {
+				return true;
+			}
+			final boolean collection = join instanceof SqmAttributeJoin<?, ?> attributeJoin
+					&& attributeJoin.getAttribute().isCollection();
+			if ( joinsFromFetchedCollection( join, fetchedCollection || fetched && collection ) ) {
+				return true;
+			}
+		}
+		for ( var treat : from.getSqmTreats() ) {
+			if ( joinsFromFetchedCollection( treat, fetchedCollection ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static boolean selectsCollection(@Nonnull SqmSelectableNode<?> node) {

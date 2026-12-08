@@ -63,8 +63,6 @@ public class AggregatedSelectQueryPlanImpl<R> implements SelectQueryPlan<R> {
 	private final boolean producesOneResultPerRoot;
 	private final boolean explicitCollectionFetches;
 	private final boolean countable;
-	@Nullable
-	private final Class<?> deduplicatedEntityType;
 
 	@SuppressWarnings("unchecked")
 	public AggregatedSelectQueryPlanImpl(
@@ -80,7 +78,6 @@ public class AggregatedSelectQueryPlanImpl<R> implements SelectQueryPlan<R> {
 		producesOneResultPerRoot = statement.producesOneResultPerRoot();
 		explicitCollectionFetches = statement.containsCollectionFetches();
 		countable = canCountRows( statement, explicitCollectionFetches );
-		deduplicatedEntityType = deduplicatedEntityType( statement );
 	}
 
 	private static boolean canCountRows(SqmSelectStatement<?> statement, boolean collectionFetches) {
@@ -160,30 +157,10 @@ public class AggregatedSelectQueryPlanImpl<R> implements SelectQueryPlan<R> {
 	}
 
 	/**
-	 * The entity type selected by the given query, if duplicate results might be
-	 * removed from its list of results, which then has fewer elements than the
-	 * query returns rows.
-	 */
-	@Nullable
-	private static Class<?> deduplicatedEntityType(@Nonnull SqmSelectStatement<?> statement) {
-		if ( !statement.producesUniqueResults() ) {
-			final var selections = statement.getQuerySpec().getSelectClause().getSelections();
-			if ( selections.size() == 1
-					&& selections.get( 0 ).getSelectableNode().getNodeType()
-							instanceof EntityDomainType<?> entityType ) {
-				return entityType.getJavaType();
-			}
-		}
-		return null;
-	}
-
-	/**
 	 * Whether a limit on the rows read by an aggregated plan is a limit on its
 	 * results. For a query which fetches collections, those are the rows of the
 	 * derived table over its root entity, on a dialect which is able to paginate
-	 * in a derived table. Otherwise, duplicates are only ever removed from a list
-	 * of entities, and never when each entity is packaged in an array, tuple, or
-	 * other object.
+	 * in a derived table. Otherwise, each row is a result.
 	 */
 	private boolean resultsMatchRows(
 			@Nonnull DomainQueryExecutionContext executionContext,
@@ -196,12 +173,8 @@ public class AggregatedSelectQueryPlanImpl<R> implements SelectQueryPlan<R> {
 				&& executionContext.getSession().getFactory().getJdbcServices().getDialect()
 						.getSubquerySupport().supports( OFFSET );
 		}
-		else if ( deduplicatedEntityType == null ) {
-			return true;
-		}
 		else {
-			final var resultType = executionContext.getResultType();
-			return resultType != null && !resultType.isAssignableFrom( deduplicatedEntityType );
+			return true;
 		}
 	}
 

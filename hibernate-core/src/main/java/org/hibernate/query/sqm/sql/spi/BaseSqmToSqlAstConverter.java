@@ -458,6 +458,8 @@ import static org.hibernate.query.sqm.internal.SqmUtil.hasRestrictedTarget;
 import static org.hibernate.query.sqm.internal.SqmUtil.isFkOptimizationAllowed;
 import static org.hibernate.query.sqm.sql.internal.CollectionFetchPaginationQueryTransformer.canNumberQueryRows;
 import static org.hibernate.query.sqm.sql.internal.CollectionFetchPaginationQueryTransformer.isBag;
+import static org.hibernate.query.sqm.sql.internal.CollectionFetchPaginationQueryTransformer.ordersByFetchedCollections;
+import static org.hibernate.query.sqm.sql.internal.CollectionFetchPaginationQueryTransformer.restrictsFetchedCollections;
 import static org.hibernate.query.sqm.sql.spi.AggregateColumnAssignmentHandler.forEntityDescriptor;
 import static org.hibernate.sql.ast.internal.TableGroupJoinHelper.determineJoinForPredicateApply;
 import static org.hibernate.sql.ast.spi.query.SqlAstTreeHelper.combinePredicates;
@@ -515,9 +517,16 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 	 */
 	private Map<String, String> cteNameMapping;
 	private boolean containsCollectionFetches;
-	private final Set<TableGroup> profileCollectionFetches = new HashSet<>();
+	/**
+	 * The collections fetched by the top-level query, by a fetch join, an entity
+	 * graph, or a fetch profile.
+	 */
+	private final Set<TableGroup> collectionFetches = new HashSet<>();
+	/**
+	 * Whether the rows of the query can be numbered, so that a fetched collection
+	 * never multiplies its results.
+	 */
 	private final boolean preserveQueryRows;
-	private final boolean rootIdentifiesQueryRows;
 	/**
 	 * Whether an entity graph or fetch profile fetches a collection which the
 	 * query also joins, through a join of its own. Every row of the query then
@@ -570,6 +579,7 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 	private final Set<AssociationKey> visitedAssociationKeys = new HashSet<>();
 	private final HashMap<MetadataKey<?, ?>, Object> metadata = new HashMap<>();
 	private final MappingMetamodel domainModel;
+	private final @Nullable Class<?> resultType;
 
 	@SPI(IMPLEMENT)
 	protected BaseSqmToSqlAstConverter(SqmTranslationRequest<?> request) {
@@ -578,17 +588,12 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 		this.jpaQueryComplianceEnabled = creationContext.isJpaQueryComplianceEnabled();
 
 		this.statement = request.statement();
+		this.resultType = request.resultType();
 		this.currentSqmStatement = statement;
 		this.deduplicateSelectionItems = request.deduplicateSelectionItems();
 
 		if ( statement instanceof SqmSelectStatement<?> selectStatement ) {
-			preserveQueryRows = shouldPreserveQueryRows( selectStatement, request );
-			// A root which occurs once already identifies its result, so the rows which
-			// a collection of the root introduces are merged without numbering them. A
-			// scrollable result has only the numbering to tell where a result ends.
-			rootIdentifiesQueryRows = preserveQueryRows
-					&& !request.queryOptions().isScrollExecution()
-					&& selectStatement.producesOneResultPerRoot();
+			preserveQueryRows = canNumberQueryRows( creationContext.getSessionFactory() );
 			// NOTE: note the difference here between `JpaSelection#getSelectionItems`
 			//		and `SqmSelectClause#getSelections`.
 			//
@@ -619,7 +624,6 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 		else {
 			this.domainResults = null;
 			preserveQueryRows = false;
-			rootIdentifiesQueryRows = false;
 			this.entityGraphTraversalState = null;
 		}
 
@@ -637,23 +641,32 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 		this.domainModel = creationContext.getMappingMetamodel();
 	}
 
-	private boolean shouldPreserveQueryRows(
-			SqmSelectStatement<?> selectStatement, SqmTranslationRequest<?> request) {
-		if ( !request.loadQueryInfluencers().hasEnabledFetchProfiles() ) {
+	/**
+	 * Whether a root which occurs once in each result of the query identifies
+	 * the result, so the rows which a collection of the root introduces may be
+	 * merged without numbering them. A scrollable result reads the rows of each
+	 * result together, and tells where a result ends by its entity when the root
+	 * is all it returns, or otherwise by the numbering.
+	 *
+	 * @see org.hibernate.query.sqm.internal.CollectionFetchScrollValidator
+	 */
+	private boolean rootIdentifiesQueryRows(@Nonnull SqmSelectStatement<?> selectStatement) {
+		if ( !selectStatement.producesOneResultPerRoot() ) {
 			return false;
 		}
-		final var selections = selectStatement.getQueryPart().getFirstQuerySpec().getSelectClause().getSelections();
-		final var selectedType = selections.size() == 1
-				? selections.get( 0 ).getSelectableNode().getJavaTypeIfKnown()
-				: null;
-		final var resultType = request.resultType();
-		// Explicit collection fetches retain their existing result and pagination semantics.
-		return !selectStatement.containsCollectionFetches()
-				&& canNumberQueryRows( creationContext.getSessionFactory() )
-				&& ( selectedType == null || creationContext.getMappingMetamodel().findEntityDescriptor( selectedType ) == null
-						|| request.queryOptions().getTupleTransformer() != null
-						|| resultType != null && resultType != Object.class
-								&& creationContext.getMappingMetamodel().findEntityDescriptor( resultType ) == null );
+		else if ( !queryOptions.isScrollExecution() ) {
+			return true;
+		}
+		else {
+			final var querySpec = selectStatement.getQueryPart().getFirstQuerySpec();
+			final var roots = querySpec.getFromClause().getRoots();
+			final var selections = querySpec.getSelectClause().getSelections();
+			return roots.size() == 1
+				&& selections.size() == 1
+				&& selections.get( 0 ).getSelectableNode() == roots.get( 0 )
+				&& queryOptions.getTupleTransformer() == null
+				&& ( resultType == null || resultType.isAssignableFrom( roots.get( 0 ).getJavaType() ) );
+		}
 	}
 
 	private SessionFactoryImplementor getSessionFactory() {
@@ -2210,7 +2223,7 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 				applyPushedDownOffsetAndFetch( sqmQueryPart, sqlQueryPart );
 			}
 			registerQueryTransformer( new CollectionFetchPaginationQueryTransformer(
-					queryOptions.isScrollExecution(), profileCollectionFetches ) );
+					queryOptions.isScrollExecution(), collectionFetches ) );
 		}
 		else if ( sqlQueryPart.isRoot() && queryOptions.isLimitInMemoryEnabled() == TRUE ) {
 			// Suppress SQL-level pagination for the top-level query so the runtime
@@ -2314,25 +2327,54 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 	}
 
 	private boolean needsResultRowIdentifier(@Nonnull QuerySpec sqlQuerySpec) {
-		return preserveQueryRows
-			&& !profileCollectionFetches.isEmpty()
-			&& !( rootIdentifiesQueryRows && isEveryProfileCollectionFetchedOnRoot( sqlQuerySpec ) );
+		if ( !preserveQueryRows
+				|| collectionFetches.isEmpty()
+				// not every database can lock the rows of a query with a window function
+				|| isPessimisticallyLocked()
+				|| !( statement instanceof SqmSelectStatement<?> selectStatement ) ) {
+			return false;
+		}
+		else if ( rootIdentifiesQueryRows( selectStatement )
+				&& isEveryCollectionFetchedOnRoot( sqlQuerySpec ) ) {
+			// A root which occurs once already identifies its result, so the rows which
+			// a collection of the root introduces are merged without numbering them
+			return false;
+		}
+		else {
+			// The rows can't be numbered before a collection is fetched when they are
+			// restricted by its elements, or joined from them, and then they are merged
+			// as before. When the query selects its elements, each one is a result, and
+			// nothing is merged. A scrollable result ordered by the elements is read from
+			// a list instead
+			final var querySpec = selectStatement.getQueryPart().getFirstQuerySpec();
+			return !querySpec.selectsElementOfFetchedCollection()
+				&& !querySpec.joinsFromFetchedCollection()
+				&& !restrictsFetchedCollections( sqlQuerySpec, collectionFetches )
+				&& !( queryOptions.isScrollExecution() && ordersByFetchedCollections( sqlQuerySpec, collectionFetches ) )
+				&& new CollectionFetchPaginationQueryTransformer( queryOptions.isScrollExecution(), collectionFetches )
+						.canTransform( sqlQuerySpec );
+		}
 	}
 
 	/**
-	 * Whether every collection fetched by a fetch profile belongs to the root of
-	 * the given query. A collection of an associated entity is shared by every
-	 * root with that entity, and then only the rows of one result of the query
-	 * may contribute its elements, which requires that the rows are numbered.
+	 * Whether every fetched collection belongs to the root of the given query.
+	 * A collection of an associated entity is shared by every root with that
+	 * entity, and then only the rows of one result of the query may contribute
+	 * its elements, which requires that the rows are numbered.
 	 */
-	private boolean isEveryProfileCollectionFetchedOnRoot(@Nonnull QuerySpec sqlQuerySpec) {
+	private boolean isPessimisticallyLocked() {
+		final var lockOptions = queryOptions.getLockOptions();
+		return lockOptions != null && lockOptions.getLockMode().isPessimistic();
+	}
+
+	private boolean isEveryCollectionFetchedOnRoot(@Nonnull QuerySpec sqlQuerySpec) {
 		final var roots = sqlQuerySpec.getFromClause().getRoots();
 		if ( roots.size() != 1 ) {
 			return false;
 		}
 		final var rootPath = roots.get( 0 ).getNavigablePath();
 		final var fromClauseIndex = getFromClauseIndex();
-		for ( var collectionTableGroup : profileCollectionFetches ) {
+		for ( var collectionTableGroup : collectionFetches ) {
 			var ownerPath = collectionTableGroup.getNavigablePath().getParent();
 			while ( ownerPath != null && !ownerPath.equals( rootPath ) ) {
 				// An embeddable belongs to the entity which holds it
@@ -9485,7 +9527,6 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 		final String alias;
 		FetchTiming fetchTiming = fetchable.getMappedFetchOptions().getTiming();
 		boolean joined = false;
-		boolean profileFetchApplied = false;
 
 		final Integer maxDepth = getCreationContext().getMaximumFetchDepth();
 		final var fromClauseIndex = getFromClauseIndex();
@@ -9505,6 +9546,9 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 
 			if ( fetchedJoin.isFetched() ) {
 				fetchTiming = FetchTiming.IMMEDIATE;
+				if ( fetchable instanceof PluralAttributeMapping && subqueryDepth == 0 ) {
+					collectionFetches.add( fromClauseIndex.getTableGroup( fetchablePath ) );
+				}
 			}
 			joined = true;
 			alias = fetchedJoin.getExplicitAlias();
@@ -9548,7 +9592,6 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 									getCreationContext().getFetchProfile( enabledFetchProfileName );
 							final var profileFetch = enabledFetchProfile.getFetchByRole( fetchableRole );
 							if ( profileFetch != null ) {
-								profileFetchApplied = true;
 								fetchTiming = profileFetch.getTiming();
 								joined = fetchTiming == FetchTiming.IMMEDIATE
 										&& ( joined || profileFetch.getMethod() == FetchStyle.JOIN );
@@ -9592,8 +9635,7 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 			}
 
 			if ( joined && fetchable instanceof TableGroupJoinProducer joinProducer ) {
-				final boolean profileCollectionFetch = profileFetchApplied
-						&& fetchable.asAttributeMapping() != null
+				final boolean collectionFetch = fetchable.asAttributeMapping() != null
 						&& fetchable.asAttributeMapping().asPluralAttributeMapping() != null;
 				joinedTableGroup = fromClauseIndex.resolveTableGroup(
 						fetchablePath,
@@ -9605,7 +9647,10 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 									lhs.findCompatibleJoinedGroup( joinProducer,
 											joinProducer.getDefaultSqlAstJoinType( lhs ) );
 							final var queryPart = getCurrentSqmQueryPart();
-							if ( compatibleTableGroup == null || profileCollectionFetch && preserveQueryRows
+							// A collection which the query joins is fetched by a join of its own
+							// when the rows are numbered, since the join of the query belongs to
+							// the numbered rows, and the join which fetches it does not
+							if ( compatibleTableGroup == null || collectionFetch && preserveQueryRows
 									// If the compatible table group is used in the where clause it cannot be reused for fetching
 									|| ( queryPart != null && queryPart.getFirstQuerySpec()
 											.whereClauseContains( compatibleTableGroup.getNavigablePath(), this ) )
@@ -9646,8 +9691,8 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 							return tableGroup;
 						}
 				);
-				if ( profileCollectionFetch ) {
-					profileCollectionFetches.add( joinedTableGroup );
+				if ( collectionFetch ) {
+					collectionFetches.add( joinedTableGroup );
 				}
 			}
 		}

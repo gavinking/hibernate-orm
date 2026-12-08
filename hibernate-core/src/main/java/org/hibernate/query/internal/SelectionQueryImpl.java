@@ -32,7 +32,6 @@ import org.hibernate.internal.StatelessLocking;
 import org.hibernate.internal.scrollable.EmptyScrollableResults;
 import org.hibernate.internal.scrollable.ListScrollableResults;
 import org.hibernate.internal.util.OptionsHelper;
-import org.hibernate.internal.util.collections.IdentitySet;
 import org.hibernate.metamodel.model.domain.PluralPersistentAttribute;
 import org.hibernate.metamodel.spi.MappingMetamodelImplementor;
 import org.hibernate.query.IllegalMutationQueryException;
@@ -994,7 +993,6 @@ public class SelectionQueryImpl<R>
 						|| containsCollectionFetches( queryOptions )
 						|| hasLimit && hasCollectionFetchesViaFetchProfiles();
 		final boolean limitInMemory = shouldApplyLimitInMemory( statement, queryOptions );
-		final boolean needsDistinct = needsDistinct( containsCollectionFetches, hasLimit, statement );
 		final boolean paginationInSql =
 				hasLimit && containsCollectionFetches && !limitInMemory && isPaginationPushedToDerivedTable();
 		final boolean applyLimitInMemory =
@@ -1008,9 +1006,8 @@ public class SelectionQueryImpl<R>
 								limitInMemory,
 								paginationInSql
 						) );
-		return needsDistinct
-				? handleDistinct( applyLimitInMemory, statement, list )
-				: applyLimitInMemory ? this.handleDistinct( true, statement, list ) : list;
+		// The rows of a fetched collection were already merged into the results
+		return applyLimitInMemory ? applyLimitInMemory( statement, list ) : list;
 	}
 
 	@Override
@@ -1361,11 +1358,6 @@ public class SelectionQueryImpl<R>
 		}
 	}
 
-	protected boolean needsDistinct(boolean containsCollectionFetches, boolean hasLimit, SqmSelectStatement<?> sqmStatement) {
-		return containsCollectionFetches
-			&& ( hasLimit || sqmStatement.usesDistinct() || hasAppliedGraph( getQueryOptions() ) );
-	}
-
 	protected static boolean hasAppliedGraph(MutableQueryOptions queryOptions) {
 		final var appliedGraph = queryOptions.getAppliedGraph();
 		return appliedGraph != null && appliedGraph.getSemantic() != null;
@@ -1652,22 +1644,12 @@ public class SelectionQueryImpl<R>
 		return false;
 	}
 
-	private List<R> handleDistinct(boolean applyLimit, SqmSelectStatement<?> statement, List<R> list) {
+	private List<R> applyLimitInMemory(SqmSelectStatement<?> statement, List<R> list) {
 		// NOTE: 'firstRow' is zero-based
-		final int first = applyLimit ? first( true, statement ) : 0;
-		final int max = applyLimit ? max( true, statement, list ) : -1;
-		final List<R> distinctList = new ArrayList<>( list.size() );
-		final IdentitySet<Object> distinction = new IdentitySet<>( list.size() );
-		int distinctCount = 0;
-		for ( final R result : list ) {
-			if ( max >= 0 && distinctList.size() >= max ) {
-				break;
-			}
-			if ( distinction.add( result ) && distinctCount++ >= first ) {
-				distinctList.add( result );
-			}
-		}
-		return distinctList;
+		final int first = Math.min( first( true, statement ), list.size() );
+		final int max = max( true, statement, list );
+		final int last = max < 0 ? list.size() : (int) Math.min( (long) first + max, list.size() );
+		return new ArrayList<>( list.subList( first, last ) );
 	}
 
 	private <T> void setBindValues(QueryParameter<?> parameter, QueryParameterBinding<T> binding) {

@@ -63,6 +63,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static jakarta.persistence.FetchType.LAZY;
+import static org.hibernate.query.sqm.sql.internal.CollectionFetchPaginationQueryTransformer.canNumberQueryRows;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -237,15 +238,15 @@ class CollectionFetchScrollValidationTest {
 
 	@Test
 	@Jira("https://hibernate.atlassian.net/browse/HHH-16588")
-	void ownerScalarsAndConstructorsAlsoMaterialize(SessionFactoryScope scope) {
+	void ownerScalarsAndConstructors(SessionFactoryScope scope) {
 		scope.inTransaction( session -> {
-			assertMaterialized( session.createSelectionQuery( "select o, o.name " + FETCH, Object[].class ), scope );
+			assertIncremental( session.createSelectionQuery( "select o, o.name " + FETCH, Object[].class ), scope );
 			var builder = session.getCriteriaBuilder();
 			var criteria = builder.createQuery( OwnerResult.class );
 			var owner = criteria.from( Owner.class );
 			owner.fetch( "children" );
 			criteria.select( builder.construct( OwnerResult.class, owner ) );
-			assertMaterialized( session.createQuery( criteria ), scope );
+			assertIncremental( session.createQuery( criteria ), scope );
 			try ( var stream = session.createQuery( criteria ).getResultStream() ) {
 				assertThat( stream.toList() ).allSatisfy( result -> assertChildren( result.owner ) );
 			}
@@ -264,7 +265,7 @@ class CollectionFetchScrollValidationTest {
 			try ( var stream = query.getResultStream() ) {
 				assertThat( stream.toList() ).extracting( owner -> owner.id ).containsExactly( 2L );
 			}
-			assertMaterialized( session.createQuery( "select o " + FETCH, Tuple.class ), scope );
+			assertIncremental( session.createQuery( "select o " + FETCH, Tuple.class ), scope );
 		} );
 	}
 
@@ -336,7 +337,9 @@ class CollectionFetchScrollValidationTest {
 			}
 			var graph = session.createEntityGraph( Owner.class );
 			graph.addAttributeNodes( "children" );
-			assertMaterialized(
+			// the ordering is by the join of the query, and not by the collection which
+			// the graph fetches
+			assertIncremental(
 					session.createSelectionQuery( "from Owner o join o.children c order by c.id", Owner.class )
 							.setEntityGraph( graph, GraphSemantic.FETCH ),
 					scope
@@ -364,11 +367,18 @@ class CollectionFetchScrollValidationTest {
 	@ParameterizedTest
 	@ValueSource(strings = { "c.id = 1", "restricted.id > 0" })
 	@Jira("https://hibernate.atlassian.net/browse/HHH-16588")
-	void additionalJoinConditionsRequireIdentifierFirst(String condition, SessionFactoryScope scope) {
+	void additionalJoinConditions(String condition, SessionFactoryScope scope) {
 		scope.inTransaction( session -> {
 			var hql = "from Holder h join fetch h.owner o join fetch o.children c "
 					+ "left join h.owner restricted on " + condition;
-			assertMaterialized( session.createSelectionQuery( hql + " order by restricted.name, h.id", Holder.class ), scope );
+			var query = session.createSelectionQuery( hql + " order by restricted.name, h.id", Holder.class );
+			if ( condition.startsWith( "c." ) ) {
+				// the rows can't be numbered when a join restricts the fetched collection
+				assertMaterialized( query, scope );
+			}
+			else {
+				assertIncremental( query, scope );
+			}
 			try ( var rows = session.createSelectionQuery( hql + " order by h.id, restricted.name", Holder.class ).scroll() ) {
 				assertThat( rows ).isNotInstanceOf( ListScrollableResults.class );
 				while ( rows.next() ) {
@@ -391,7 +401,10 @@ class CollectionFetchScrollValidationTest {
 			}
 		} );
 		scope.inTransaction( session -> {
-			var expected = nullOrder.equals( "first" ) ? Arrays.asList( null, 1L, 2L ) : Arrays.asList( 1L, 2L, null );
+			// each holder is a result, even when it has no owner
+			var expected = nullOrder.equals( "first" )
+					? Arrays.asList( null, null, 1L, 2L )
+					: Arrays.asList( 1L, 2L, null, null );
 			try ( var rows = session.createSelectionQuery(
 					"select o from Holder h left join h.owner o left join fetch o.children c order by o.id nulls " + nullOrder,
 					Owner.class
@@ -433,7 +446,7 @@ class CollectionFetchScrollValidationTest {
 		} );
 		scope.inTransaction( session -> {
 			var hql = "select h from Holder h " + joinType + " join h.owner o left join fetch h.owner p left join fetch p.children c";
-			assertMaterialized( session.createSelectionQuery( hql + " order by o.name, h.id", Holder.class ), scope );
+			assertIncremental( session.createSelectionQuery( hql + " order by o.name, h.id", Holder.class ), scope );
 			try ( var rows = session.createSelectionQuery( hql + " order by h.id nulls first, o.name", Holder.class ).scroll() ) {
 				assertThat( rows ).isNotInstanceOf( ListScrollableResults.class );
 				var ids = new ArrayList<Long>();
@@ -556,7 +569,7 @@ class CollectionFetchScrollValidationTest {
 		scope.inTransaction( session -> {
 			var query = session.createQuery( "select o " + FETCH + " order by o.id, c.id", resultType );
 			for ( int first = 0; first < 3; first++ ) {
-				assertMaterialized( query.setFirstResult( first ).setMaxResults( 1 ), scope );
+				assertIncremental( query.setFirstResult( first ).setMaxResults( 1 ), scope );
 				assertStreamMatchesList( query );
 			}
 		} );
@@ -571,7 +584,7 @@ class CollectionFetchScrollValidationTest {
 			graph.addAttributeNodes( "children" );
 			var query = session.createQuery( "select o from Owner o order by o.id", resultType )
 					.setHint( GraphSemantic.FETCH.getJakartaHintName(), graph ).setFirstResult( 1 ).setMaxResults( 1 );
-			assertMaterialized( query, scope );
+			assertIncremental( query, scope );
 			assertStreamMatchesList( query );
 		} );
 	}
@@ -583,7 +596,7 @@ class CollectionFetchScrollValidationTest {
 			var query = session.createQuery( "select o " + FETCH + " order by o.id, c.id", Owner.class )
 					.setTupleTransformer( (tuple, aliases) -> new OwnerResult( (Owner) tuple[0] ) );
 			for ( int first = 0; first < 3; first++ ) {
-				assertMaterialized( query.setFirstResult( first ).setMaxResults( 1 ), scope );
+				assertIncremental( query.setFirstResult( first ).setMaxResults( 1 ), scope );
 				assertStreamMatchesList( query );
 			}
 		} );
@@ -735,11 +748,26 @@ class CollectionFetchScrollValidationTest {
 	}
 
 	private static <T> void assertMaterialized(SelectionQuery<T> query, SessionFactoryScope scope) {
+		assertScrollMatchesList( query, true, scope );
+	}
+
+	/// The rows of a result are read together when they are numbered, and
+	/// otherwise the results are read from a list.
+	private static <T> void assertIncremental(SelectionQuery<T> query, SessionFactoryScope scope) {
+		assertScrollMatchesList( query, !canNumberQueryRows( scope.getSessionFactory() ), scope );
+	}
+
+	private static <T> void assertScrollMatchesList(SelectionQuery<T> query, boolean materialized, SessionFactoryScope scope) {
 		var expected = query.getResultList();
 		var sql = scope.getCollectingStatementObserver();
 		sql.clear();
 		try ( var rows = query.scroll( ScrollMode.FORWARD_ONLY ) ) {
-			assertThat( rows ).isInstanceOf( ListScrollableResults.class );
+			if ( materialized ) {
+				assertThat( rows ).isInstanceOf( ListScrollableResults.class );
+			}
+			else {
+				assertThat( rows ).isNotInstanceOf( ListScrollableResults.class );
+			}
 			var actual = new ArrayList<T>();
 			while ( rows.next() ) {
 				actual.add( rows.get() );

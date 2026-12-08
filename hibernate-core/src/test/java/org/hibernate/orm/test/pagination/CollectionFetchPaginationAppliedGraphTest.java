@@ -49,11 +49,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * Pagination of a query which joins a collection, when an entity graph or
  * fetch profile fetches that very collection. The join of the query decides
- * which rows the query has, and so the limit applies to a row for each element
- * of the collection, just as it does when nothing fetches the collection. The
- * collection is fetched by a join of its own, outside the derived table which
- * limits those rows, and every entity returned comes with each element of its
- * collection exactly once.
+ * which rows the query has, and each row is a result, and so the limit applies
+ * to a result for each element of the collection, just as it does when nothing
+ * fetches the collection. The collection is fetched by a join of its own,
+ * outside the derived table which numbers and limits those rows, and every
+ * entity returned comes with each element of its collection exactly once.
  */
 @DomainModel(annotatedClasses = {
 		CollectionFetchPaginationAppliedGraphTest.Parent.class,
@@ -140,6 +140,7 @@ class CollectionFetchPaginationAppliedGraphTest {
 	}
 
 	@Test
+	@RequiresDialectFeature(feature = NumbersRows.class)
 	void unpaginated(SessionFactoryScope scope) {
 		final var inspector = scope.getCollectingStatementInspector();
 		for ( var testCase : CASES ) {
@@ -147,11 +148,11 @@ class CollectionFetchPaginationAppliedGraphTest {
 			scope.inTransaction( session -> assertParents(
 					testCase.name,
 					testCase.query.apply( session ).getResultList(),
-					PARENT_IDS
+					ROW_PARENT_IDS
 			) );
-			// with no limit to apply, the join of the query also fetches the collection
+			// the collection is joined in the derived table, and fetched outside it
 			assertThat( inspector.getSqlQueries() ).as( testCase.name ).hasSize( 1 );
-			assertThat( inspector.getSqlQueries().get( 0 ).split( "graph_child", -1 ) ).as( testCase.name ).hasSize( 2 );
+			assertThat( inspector.getSqlQueries().get( 0 ).split( "graph_child", -1 ) ).as( testCase.name ).hasSize( 3 );
 		}
 	}
 
@@ -201,7 +202,7 @@ class CollectionFetchPaginationAppliedGraphTest {
 						.setFirstResult( 1 )
 						.setMaxResults( 4 )
 						.getResultList(),
-				List.of( 1, 2, 3 )
+				List.of( 1, 2, 2, 3 )
 		) );
 	}
 
@@ -241,15 +242,16 @@ class CollectionFetchPaginationAppliedGraphTest {
 	}
 
 	@Test
+	@RequiresDialectFeature(feature = NumbersRows.class)
 	void paginatedInMemory(SessionFactoryScope scope) {
-		// the join of the query fetches the collection, and the limit applies to the parents
+		// the limit applies to the results, a parent for each of its children
 		for ( var testCase : CASES ) {
 			final Function<Session, SelectionQuery<Parent>> query =
 					session -> testCase.query.apply( session )
 							.setHint( HibernateHints.HINT_LIMIT_IN_MEMORY, true )
 							.setFirstResult( 1 )
 							.setMaxResults( 2 );
-			assertResults( scope, testCase.name + ", in memory", query, List.of( 2, 3 ) );
+			assertResults( scope, testCase.name + ", in memory", query, List.of( 1, 2 ) );
 		}
 	}
 
@@ -289,8 +291,8 @@ class CollectionFetchPaginationAppliedGraphTest {
 			UnaryOperator<SelectionQuery<Parent>> pagination,
 			int first,
 			int max) {
-		// a parent which occurs in several rows of the page is returned once
-		final var expectedIds = ROW_PARENT_IDS.stream().skip( first ).limit( max ).distinct().toList();
+		// a parent for each row of the page
+		final var expectedIds = ROW_PARENT_IDS.stream().skip( first ).limit( max ).toList();
 		for ( var testCase : CASES ) {
 			assertResults( scope, testCase.name, session -> pagination.apply( testCase.query.apply( session ) ), expectedIds );
 		}
@@ -340,15 +342,25 @@ class CollectionFetchPaginationAppliedGraphTest {
 	}
 
 	/**
-	 * The rows of the query are limited in a derived table, where they are also
-	 * numbered, so that just one row of a parent contributes its children.
+	 * The rows of the query are numbered in a derived table, so that just one
+	 * row of a parent contributes its children.
 	 */
-	public static class PaginatesNumberedRows implements DialectFeatureCheck {
+	public static class NumbersRows implements DialectFeatureCheck {
+		@Override
+		public boolean apply(Dialect dialect) {
+			return dialect.getWindowFunctionSupport().supports( WindowFunctionSupport.Feature.WINDOW_FUNCTIONS )
+				|| DialectFeatureChecks.definesFunction( dialect, "rownum" );
+		}
+	}
+
+	/**
+	 * The rows of the query are also limited in the derived table.
+	 */
+	public static class PaginatesNumberedRows extends NumbersRows {
 		@Override
 		public boolean apply(Dialect dialect) {
 			return dialect.getSubquerySupport().supports( SubquerySupport.Feature.OFFSET )
-				&& ( dialect.getWindowFunctionSupport().supports( WindowFunctionSupport.Feature.WINDOW_FUNCTIONS )
-						|| DialectFeatureChecks.definesFunction( dialect, "rownum" ) );
+				&& super.apply( dialect );
 		}
 	}
 

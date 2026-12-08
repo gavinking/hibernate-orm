@@ -171,7 +171,9 @@ public class CollectionFetchPaginationTest {
 					try ( var stream = query.getResultStream() ) {
 						assertWrappedBooks( stream.toList(), first, max );
 					}
-					assertEquals( List.of( listSql ), sql.getSqlQueries() );
+					// the stream numbers the rows, to tell where the rows of each result end
+					assertEquals( 1, sql.getSqlQueries().size() );
+					assertTrue( sql.getSqlQueries().get( 0 ).toLowerCase().contains( "from (select" ) );
 				}
 			}
 		} );

@@ -92,12 +92,15 @@ import static org.hibernate.sql.ast.spi.query.from.SqlAstJoinType.*;
  * Predicates and order-by elements may not reference fetched collection
  * elements (an HQL constraint we depend on here).
  * <p>
- * For tuple and constructor queries with collection fetch profiles, the same
- * separation preserves the original query rows even without pagination. Only
- * the joins contributed by profiles move outside. A hidden row number assigned
- * inside the derived table lets the result consumer load every collection row
- * while assembling each query result once. Explicit non-fetch joins remain
- * inside, so their duplicate results retain distinct row numbers.
+ * The same separation preserves the rows of a query which fetches a collection
+ * even without pagination, since a fetched collection never multiplies the
+ * results of the query. Only the joins which fetch collections, by a fetch
+ * join, an entity graph, or a fetch profile, move outside. A hidden row number
+ * assigned inside the derived table lets the result consumer load every
+ * collection row while assembling each query result once. Joins which do not
+ * fetch remain inside, so their repeated results retain distinct row numbers.
+ * This is unnecessary when each result of the query has a distinct instance of
+ * its root, and every fetched collection belongs to the root.
  * <p>
  * The rows of the derived table are also numbered when the query itself joins
  * a collection which an entity graph or fetch profile fetches. The join of the
@@ -111,7 +114,7 @@ import static org.hibernate.sql.ast.spi.query.from.SqlAstJoinType.*;
 public class CollectionFetchPaginationQueryTransformer implements QueryTransformer {
 	private final boolean groupRowsByOwnerForScroll;
 	private final boolean numberQueryRows;
-	private final Set<TableGroup> profileCollectionFetches;
+	private final Set<TableGroup> collectionFetches;
 
 	public CollectionFetchPaginationQueryTransformer(boolean groupRowsByOwnerForScroll) {
 		this( groupRowsByOwnerForScroll, false );
@@ -122,17 +125,17 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 	}
 
 	public CollectionFetchPaginationQueryTransformer(
-			boolean groupRowsByOwnerForScroll, Set<TableGroup> profileCollectionFetches) {
-		this( groupRowsByOwnerForScroll, profileCollectionFetches != null, profileCollectionFetches );
+			boolean groupRowsByOwnerForScroll, Set<TableGroup> collectionFetches) {
+		this( groupRowsByOwnerForScroll, collectionFetches != null, collectionFetches );
 	}
 
 	private CollectionFetchPaginationQueryTransformer(
 			boolean groupRowsByOwnerForScroll,
 			boolean numberQueryRows,
-			@Nullable Set<TableGroup> profileCollectionFetches) {
+			@Nullable Set<TableGroup> collectionFetches) {
 		this.groupRowsByOwnerForScroll = groupRowsByOwnerForScroll;
 		this.numberQueryRows = numberQueryRows;
-		this.profileCollectionFetches = profileCollectionFetches;
+		this.collectionFetches = collectionFetches;
 	}
 
 	/**
@@ -145,6 +148,99 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 	}
 
 	/**
+	 * Whether the restriction or grouping of the given query refers to one of the
+	 * given fetched collections, which then can't be fetched outside the derived
+	 * table whose rows are numbered.
+	 */
+	public static boolean restrictsFetchedCollections(
+			@Nonnull QuerySpec querySpec,
+			@Nonnull Set<TableGroup> collectionFetches) {
+		final Set<String> aliases = new HashSet<>();
+		for ( var collectionFetch : collectionFetches ) {
+			collectAliases( collectionFetch, aliases );
+		}
+		final var where = querySpec.getWhereClauseRestrictions();
+		if ( where != null && sqlAstReferencesAnyAlias( where, aliases, null ) ) {
+			return true;
+		}
+		final var having = querySpec.getHavingClauseRestrictions();
+		if ( having != null && sqlAstReferencesAnyAlias( having, aliases, null ) ) {
+			return true;
+		}
+		for ( var grouping : querySpec.getGroupByClauseExpressions() ) {
+			if ( sqlAstReferencesAnyAlias( grouping, aliases, null ) ) {
+				return true;
+			}
+		}
+		for ( var root : querySpec.getFromClause().getRoots() ) {
+			if ( joinsRestrictFetchedCollections( root, collectionFetches, aliases ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Whether the results of the given query are ordered first by an element of
+	 * one of the given fetched collections. A scrollable result must read the
+	 * rows of each result together, and so it can't then number the rows, since
+	 * the order of its results is the order in which each first occurs.
+	 */
+	public static boolean ordersByFetchedCollections(
+			@Nonnull QuerySpec querySpec,
+			@Nonnull Set<TableGroup> collectionFetches) {
+		if ( !querySpec.hasSortSpecifications() ) {
+			return false;
+		}
+		final Set<String> aliases = new HashSet<>();
+		for ( var collectionFetch : collectionFetches ) {
+			collectAliases( collectionFetch, aliases );
+		}
+		final var sortExpression = querySpec.getSortSpecifications().get( 0 ).getSortExpression();
+		return sqlAstReferencesAnyAlias(
+				sortExpression instanceof SqlSelectionExpression selectionExpression
+						? selectionExpression.getSelection().getExpression()
+						: sortExpression,
+				aliases,
+				null
+		);
+	}
+
+	/// Whether the condition of a join which remains in the derived table refers
+	/// to a fetched collection.
+	private static boolean joinsRestrictFetchedCollections(
+			TableGroup group, Set<TableGroup> collectionFetches, Set<String> aliases) {
+		if ( group instanceof LazyTableGroup lazyTableGroup && !lazyTableGroup.isInitialized() ) {
+			return false;
+		}
+		for ( var join : group.getTableGroupJoins() ) {
+			if ( joinRestrictsFetchedCollections( join, collectionFetches, aliases ) ) {
+				return true;
+			}
+		}
+		for ( var join : group.getNestedTableGroupJoins() ) {
+			if ( joinRestrictsFetchedCollections( join, collectionFetches, aliases ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean joinRestrictsFetchedCollections(
+			TableGroupJoin join, Set<TableGroup> collectionFetches, Set<String> aliases) {
+		final var joined = join.getJoinedGroup();
+		if ( collectionFetches.contains( joined ) ) {
+			// moves outside, along with everything joined to it
+			return false;
+		}
+		else {
+			final var predicate = join.getPredicate();
+			return predicate != null && sqlAstReferencesAnyAlias( predicate, aliases, null )
+				|| joinsRestrictFetchedCollections( joined, collectionFetches, aliases );
+		}
+	}
+
+	/**
 	 * Whether a collection of the given kind holds an element once for each row
 	 * it is read from, so that it must take its elements from just one row of a
 	 * query which repeats its owner.
@@ -152,6 +248,14 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 	public static boolean isBag(@Nonnull CollectionClassification classification) {
 		return classification == CollectionClassification.BAG
 			|| classification == CollectionClassification.ID_BAG;
+	}
+
+	/**
+	 * Whether the given query can be rewritten, so that its root entity is isolated
+	 * in a derived table, and its fetched collections are joined outside of it.
+	 */
+	public boolean canTransform(@Nonnull QuerySpec querySpec) {
+		return operand( querySpec ) != null;
 	}
 
 	@Override
@@ -474,6 +578,8 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 			@Nonnull SqmToSqlAstConverter converter) {
 		final String primaryAlias = operand.primaryAlias();
 		final var outer = new QuerySpec( root, 1 );
+		// the outer query returns the results, and locks the rows of its entities
+		outer.applyLockingOf( operand.querySpec() );
 		final var derivedRoot = createDerivedRoot(
 				converter,
 				operand.primaryRoot(),
@@ -539,7 +645,7 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 				&& primaryRoot.getPrimaryTableReference() instanceof NamedTableReference primaryTableReference ) {
 			final String primaryAlias = primaryTableReference.getIdentificationVariable();
 			final var movedJoins = collectMovedJoins( primaryRoot );
-			if ( profileCollectionFetches != null ) {
+			if ( collectionFetches != null ) {
 				for ( var root : roots ) {
 					if ( root != primaryRoot ) {
 						collectMovedPluralFetches( root, movedJoins );
@@ -551,6 +657,13 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 			// outer query has to be projected through the derived table first.
 			final var outerAliases = collectOuterAliases( primaryAlias, movedJoins );
 			final var projectedExpressions = collectProjectedExpressions( querySpec, outerAliases, primaryAlias );
+			if ( !refersOnlyToPrimaryTableColumns( querySpec, movedJoins, projectedExpressions, primaryAlias,
+					primaryTableColumnNames( primaryEntity, primaryTableReference.getTableExpression() ) ) ) {
+				// The primary table reference is not a table of the entity, but, for
+				// example, a union of the tables of its subclasses, or a table which
+				// holds its history, and the derived table does not expose the column
+				return null;
+			}
 			final var absorption = collectAbsorption( querySpec, roots, movedJoins, outerAliases, projectedExpressions );
 			return absorption == null
 					? null
@@ -582,7 +695,7 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 		for ( var selection : querySpec.getSelectClause().getSqlSelections() ) {
 			final var expression = selection.getExpression();
 			if ( expression.getColumnReference() == null
-					&& ( profileCollectionFetches != null || containsWindowFunction( expression ) )
+					&& ( collectionFetches != null || containsWindowFunction( expression ) )
 					&& !sqlAstReferencesAnyAlias( expression, outerAliases, primaryAlias ) ) {
 				projectedExpressions.put( expression, new ColumnReference(
 						primaryAlias, "hibernate_expr_" + selection.getValuesArrayPosition(),
@@ -593,9 +706,13 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 			final var sortSpecifications = querySpec.getSortSpecifications();
 			for ( int i = 0; i < sortSpecifications.size(); i++ ) {
 				final var expression = sortSpecifications.get( i ).getSortExpression();
+				// The rows of a result of a scrollable query must be read together, and
+				// so a computed key, which might not be deterministic, is evaluated once
+				// for each numbered row
 				if ( !( expression instanceof SqlSelectionExpression )
 						&& !projectedExpressions.containsKey( expression )
-						&& containsWindowFunction( expression )
+						&& ( containsWindowFunction( expression )
+							|| groupRowsByOwnerForScroll && numberQueryRows && isComputed( expression ) )
 						&& !sqlAstReferencesAnyAlias( expression, outerAliases, primaryAlias ) ) {
 					projectedExpressions.put( expression, new ColumnReference(
 							primaryAlias, "hibernate_sort_" + i,
@@ -604,6 +721,14 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 			}
 		}
 		return projectedExpressions;
+	}
+
+	/// Whether the given expression is a single value, and not just a column
+	private static boolean isComputed(Expression expression) {
+		final var type = expression.getExpressionType();
+		return expression.getColumnReference() == null
+			&& !( expression instanceof SqlTupleContainer )
+			&& type != null && type.getJdbcTypeCount() == 1;
 	}
 
 	private static boolean containsWindowFunction(SqlAstNode node) {
@@ -654,7 +779,9 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 				.getWindowFunctionSupport().supports( WINDOW_FUNCTIONS );
 		// Apply DISTINCT before numbering, otherwise the row number defeats DISTINCT.
 		// Native rownum functions also need to run after grouping and pagination.
-		if ( inner.getSelectClause().isDistinct() || !windowFunctions ) {
+		// A database without full joins emulates them by a union, whose operands
+		// would each number their rows from one.
+		if ( inner.getSelectClause().isDistinct() || !windowFunctions || hasFullJoin( inner ) ) {
 			final var distinctRows = createDerivedRoot( converter, primaryRoot, primaryAlias,
 					primaryTableExpr, new ArrayList<>( columnNames ), inner );
 			final var numbered = new QuerySpec( false, 1 );
@@ -682,6 +809,29 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 				new ResolvedSqlSelection( columnNames.size(), rowNumber, type ) );
 		columnNames.add( columnName );
 		return new NumberedQuery( inner, new ColumnReference( primaryAlias, columnName, false, null, type ) );
+	}
+
+	private static boolean hasFullJoin(QuerySpec querySpec) {
+		for ( var root : querySpec.getFromClause().getRoots() ) {
+			if ( hasFullJoin( root ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean hasFullJoin(TableGroup group) {
+		for ( var join : group.getTableGroupJoins() ) {
+			if ( join.getJoinType() == FULL || hasFullJoin( join.getJoinedGroup() ) ) {
+				return true;
+			}
+		}
+		for ( var join : group.getNestedTableGroupJoins() ) {
+			if ( join.getJoinType() == FULL || hasFullJoin( join.getJoinedGroup() ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static void addResultRowIdentifierSelection(
@@ -939,6 +1089,63 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 		return columnNames;
 	}
 
+	/// The columns of the primary table of the root which the derived table exposes
+	private static Set<String> primaryTableColumnNames(EntityMappingType primaryEntity, String primaryTableExpr) {
+		final var querySpec = new QuerySpec( false );
+		addPrimaryTableSelections( querySpec, primaryEntity, primaryTableExpr, "", new ArrayList<>() );
+		final Set<String> columns = new HashSet<>();
+		for ( var selection : querySpec.getSelectClause().getSqlSelections() ) {
+			columns.add( selection.getExpression().getColumnReference().getColumnExpression() );
+		}
+		return columns;
+	}
+
+	/// Whether every column of the primary table which the outer query refers to
+	/// is exposed by the derived table.
+	private static boolean refersOnlyToPrimaryTableColumns(
+			QuerySpec querySpec,
+			List<MovedJoin> movedJoins,
+			Map<Expression, ColumnReference> projectedExpressions,
+			String primaryAlias,
+			Set<String> primaryColumns) {
+		class Walker extends AbstractSqlAstWalker {
+			boolean exposed = true;
+			@Override
+			public void visitColumnReference(ColumnReference columnReference) {
+				if ( primaryAlias.equals( columnReference.getQualifier() )
+						&& !columnReference.isColumnExpressionFormula()
+						&& !primaryColumns.contains( columnReference.getColumnExpression() ) ) {
+					exposed = false;
+				}
+			}
+		}
+		final var walker = new Walker();
+		for ( var selection : querySpec.getSelectClause().getSqlSelections() ) {
+			if ( !projectedExpressions.containsKey( selection.getExpression() ) ) {
+				selection.getExpression().accept( walker );
+			}
+		}
+		if ( querySpec.hasSortSpecifications() ) {
+			for ( var sort : querySpec.getSortSpecifications() ) {
+				final var sortExpression = sort.getSortExpression();
+				final var expression =
+						sortExpression instanceof SqlSelectionExpression selectionExpression
+								? selectionExpression.getSelection().getExpression()
+								: sortExpression;
+				if ( !projectedExpressions.containsKey( expression ) ) {
+					expression.accept( walker );
+				}
+			}
+		}
+		for ( var moved : movedJoins ) {
+			final var predicate = moved.join().getPredicate();
+			if ( predicate != null ) {
+				predicate.accept( walker );
+			}
+		}
+		return walker.exposed;
+	}
+
 	private static void addPrimaryTableSelections(
 			QuerySpec querySpec,
 			EntityMappingType primaryEntity,
@@ -992,19 +1199,18 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 		for ( var entry : absorption.entrySet() ) {
 			final var absorbedKey = entry.getKey();
 			final var absorbedColumn = entry.getValue();
-			final String exposedName = absorbedKey.qualifier() + "_" + absorbedKey.columnName();
+			// A formula, or a quoted column, is not a name of a column of the derived table
+			final String columnName = absorbedKey.columnName();
+			final String exposedName = absorbedKey.qualifier() + "_"
+					+ ( absorbedColumn.reference.isColumnExpressionFormula() || !isPlainIdentifier( columnName )
+							? "expr_" + columnNames.size()
+							: columnName );
 			// Expose the absorbed column under a stable derived-table column name and
 			// remember that name so outer ColumnReferences can be rewritten to it.
 			sqlSelections.add(
 					new ResolvedSqlSelection(
 							sqlSelections.size(),
-							new ColumnReference(
-									absorbedKey.qualifier(),
-									absorbedKey.columnName(),
-									false,
-									absorbedColumn.readExpression,
-									absorbedColumn.jdbcMapping
-							),
+							absorbedColumn.reference,
 							(BasicType<?>) absorbedColumn.jdbcMapping
 					)
 			);
@@ -1187,8 +1393,11 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 		// identifier between the root-level ordering and the moved collection
 		// ordering. List execution does not need this.
 		if ( groupRowsByOwnerForScroll ) {
-			final int ownerIdInsertionIndex =
-					findOwnerIdInsertionIndex( originalSortSpecifications, outerAliases, primaryAlias );
+			final int ownerIdInsertionIndex = resultRowIdentifier == null
+					? findOwnerIdInsertionIndex( originalSortSpecifications, outerAliases, primaryAlias )
+					// the rows of each result are read together, ordered by the keys
+					// of the fetched collections
+					: findFirstMovedAliasIndex( originalSortSpecifications, outerAliases, primaryAlias );
 			for ( int i = 0; i < ownerIdInsertionIndex; i++ ) {
 				addOuterSortSpecification( outer, originalSortSpecifications.get( i ), rewriter );
 			}
@@ -1223,6 +1432,18 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 			}
 		}
 		return lastOuterIndex + 1;
+	}
+
+	private static int findFirstMovedAliasIndex(
+			List<SortSpecification> originalSortSpecifications,
+			Set<String> outerAliases,
+			String primaryAlias) {
+		for ( int i = 0; i < originalSortSpecifications.size(); i++ ) {
+			if ( referencesMovedAlias( originalSortSpecifications.get( i ), outerAliases, primaryAlias ) ) {
+				return i;
+			}
+		}
+		return originalSortSpecifications.size();
 	}
 
 	private static void addOwnerIdentifierSortSpecifications(
@@ -1307,7 +1528,7 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 			final var joined = join.getJoinedGroup();
 			if ( joined.isFetched()
 					&& joined instanceof PluralTableGroup
-					&& ( profileCollectionFetches == null || profileCollectionFetches.contains( joined ) ) ) {
+					&& ( collectionFetches == null || collectionFetches.contains( joined ) ) ) {
 				out.add( new MovedJoin( group, join ) );
 			}
 			else {
@@ -1328,7 +1549,7 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 	private static boolean sqlAstReferencesAnyAlias(
 			SqlAstNode node,
 			Set<String> aliases,
-			String except) {
+			@Nullable String except) {
 		class Walker extends AbstractSqlAstWalker {
 			boolean found = false;
 			@Override
@@ -1369,13 +1590,26 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 	}
 
 	private static class AbsorbedColumn {
+		final ColumnReference reference;
 		final JdbcMapping jdbcMapping;
-		final String readExpression;
 		String exposedName;
-		private AbsorbedColumn(JdbcMapping jdbcMapping, String readExpression) {
-			this.jdbcMapping = jdbcMapping;
-			this.readExpression = readExpression;
+		private AbsorbedColumn(ColumnReference reference) {
+			this.reference = reference;
+			this.jdbcMapping = reference.getJdbcMapping();
 		}
+	}
+
+	private static boolean isPlainIdentifier(String name) {
+		if ( name.isEmpty() ) {
+			return false;
+		}
+		for ( int i = 0; i < name.length(); i++ ) {
+			final char c = name.charAt( i );
+			if ( !( c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || i > 0 && c >= '0' && c <= '9' ) ) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**
@@ -1398,7 +1632,7 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 			if ( qualifier != null && !outerAliases.contains( qualifier ) ) {
 				absorption.computeIfAbsent(
 						new AbsorbedKey( qualifier, columnReference.getColumnExpression() ),
-						k -> new AbsorbedColumn( columnReference.getJdbcMapping(), columnReference.getReadExpression() )
+						k -> new AbsorbedColumn( columnReference )
 				);
 			}
 		}

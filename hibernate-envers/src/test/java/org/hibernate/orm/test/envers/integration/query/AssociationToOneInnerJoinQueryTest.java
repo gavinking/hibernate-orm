@@ -131,9 +131,11 @@ public class AssociationToOneInnerJoinQueryTest {
 
 			List<Address> list2 = auditReader.createQuery().forEntitiesAtRevision( Car.class, 2 ).traverseRelation( "owner", JoinType.INNER )
 					.addOrder( AuditEntity.property( "age" ).asc() ).traverseRelation( "address", JoinType.INNER ).addProjection( AuditEntity.selectEntity( false ) ).getResultList();
-			assertEquals( 2, list2.size(), "Unexpected number of results" );
+			// the address of the owner of each car, since the selection is not distinct
+			assertEquals( 3, list2.size(), "Unexpected number of results" );
 			assertEquals( address1.getId(), list2.get( 0 ).getId(), "Unexpected address at index 0" );
-			assertEquals( address2.getId(), list2.get( 1 ).getId(), "Unexpected address at index 1" );
+			assertEquals( address1.getId(), list2.get( 1 ).getId(), "Unexpected address at index 1" );
+			assertEquals( address2.getId(), list2.get( 2 ).getId(), "Unexpected address at index 2" );
 
 			List<Address> list3 = auditReader.createQuery().forEntitiesAtRevision( Car.class, 2 ).traverseRelation( "owner", JoinType.INNER ).traverseRelation( "address", JoinType.INNER )
 					.addProjection( AuditEntity.selectEntity( true ) ).addOrder( AuditEntity.property( "number" ).asc() ).getResultList();

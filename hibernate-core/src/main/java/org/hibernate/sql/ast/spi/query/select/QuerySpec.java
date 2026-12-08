@@ -112,6 +112,19 @@ public class QuerySpec extends QueryPart implements SqlAstNode, PredicateContain
 				: lockingResultCoverage.withDomainResult( result );
 	}
 
+	/// Applies the roots and result coverage for locking of the given query,
+	/// whose results this query returns.
+	///
+	/// @since 8.1
+	public void applyLockingOf(QuerySpec querySpec) {
+		if ( querySpec.rootPathsForLocking != null ) {
+			querySpec.rootPathsForLocking.forEach( this::applyRootPathForLocking );
+		}
+		if ( lockingResultCoverage == null ) {
+			lockingResultCoverage = querySpec.lockingResultCoverage;
+		}
+	}
+
 	/// Applies a [NavigablePath] to be considered a root for the
 	/// purpose of potential locking.
 	public void applyRootPathForLocking(NavigablePath path) {

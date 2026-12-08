@@ -84,14 +84,16 @@ public abstract class SqmQueryPart<T> implements SqmVisitableNode, JpaQueryPart<
 	public abstract boolean producesOneResultPerRoot();
 
 	/**
-	 * Are the rows of this query which repeat the entities it selects a single
-	 * result of the query, whatever its result type? This is the case when the
+	 * Are the rows of this query which repeat the entities it selects merged into
+	 * a single result, whatever its result type, when the query fetches a collection,
+	 * and its rows are not numbered? Such rows belong to the same result when the
 	 * query {@linkplain #producesOneResultPerRoot produces one result for each
-	 * instance of its root}. It is also the case when such rows can't be told
+	 * instance of its root}. Otherwise, they are merged when they can't be told
 	 * apart but for the elements of fetched collections, since the query selects
 	 * nothing but entities and state of those entities, and nothing in its from
 	 * clause multiplies its rows, but for those entities, and whatever they are
-	 * navigated from.
+	 * navigated from. That's the best we can do on a database which is unable to
+	 * number the rows of a query.
 	 */
 	public abstract boolean mergesRepeatedEntities();
 

@@ -107,6 +107,7 @@ public class OrderedManyToManyTest {
 					CriteriaBuilder criteriaBuilder = s.getCriteriaBuilder();
 					CriteriaQuery<Group> criteria = criteriaBuilder.createQuery( Group.class );
 					criteria.from( Group.class ).join( "users", JoinType.LEFT );
+					criteria.distinct( true );
 
 					Group h = s.createQuery( criteria ).uniqueResult();
 //					criteria = s.createCriteria( Group.class );

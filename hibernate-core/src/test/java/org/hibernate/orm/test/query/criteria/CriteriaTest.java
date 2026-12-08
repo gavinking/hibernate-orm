@@ -323,7 +323,8 @@ public class CriteriaTest {
 
 			List<Phone> phones = entityManager.createQuery( criteria ).getResultList();
 			//end::criteria-from-join-example[]
-			assertThat( phones ).hasSize( 1 );
+			// once for each address of the person
+			assertThat( phones ).hasSize( 2 );
 		} );
 	}
 

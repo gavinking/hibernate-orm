@@ -308,7 +308,8 @@ class FollowOnLockingVersionAdoptionTest {
 	@Test
 	void batchesAndDuplicateRowsIncrementEachEntityOnce(SessionFactoryScope scope) {
 		withAcquisition( scope, Item.class, LockModeType.PESSIMISTIC_FORCE_INCREMENT, false, "duplicates", false, acquired -> {
-			assertThat( acquired.rows() ).hasSize( 2 );
+			// each item once for each item
+			assertThat( acquired.rows() ).hasSize( 4 );
 			for ( var row : acquired.rows() ) {
 				assertThat( row.version() ).isEqualTo( 2 );
 				assertCoherent( acquired.entries().get( row.getId() ), row );

@@ -158,6 +158,23 @@ Schema, catalog, and audit column names configured by the owning entity's `@Audi
 and `@Audited.CollectionTable` may override the schema and catalog.
 Applications affected by the previous table-name collision must adjust their audit tables and queries to use separate collection audit tables.
 
+[[join-result-rows]]
+=== Results of queries with joins and fetch joins
+
+An ordinary join in an HQL or Criteria query now has exactly the semantics of a join in SQL, and a fetch join never multiplies the results of a query.
+Thus, a query returns one result for each row it would return without its fetch joins, even when the result is an entity which several rows repeat.
+For example, `select o from Owner o join o.tags t` returns the same `Owner` once for each of its tags, with or without `left join fetch o.items`.
+Previously, a list of entities held each entity just once, while a list of tuples held a result for every row of a fetched collection.
+A fetched bag now holds each of its elements once, even when its owner occurs in several results.
+The same applies to collections fetched by an entity graph or fetch profile.
+
+Use `select distinct` to obtain each entity just once.
+An inner `join fetch` still removes results which have no elements in the fetched collection.
+
+The rows of such a query are numbered in a derived table, before the fetched collections are joined.
+On a database with neither window functions nor a `rownum` function, or when the query restricts the elements of a fetched collection in its `where` clause, or joins an association of those elements, or when the query acquires a pessimistic lock, Hibernate still merges results which repeat an entity, and a fetched bag may still hold an element once for each row of an ordinary join.
+A scrollable result, or a stream, whose ordering begins with an element of a fetched collection is read from a list.
+
 [[collection-fetch-streaming]]
 === Streaming and scrolling with collection fetches
 

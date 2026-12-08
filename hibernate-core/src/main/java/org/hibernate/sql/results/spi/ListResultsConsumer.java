@@ -290,10 +290,10 @@ public class ListResultsConsumer<R> implements ResultsConsumer<List<R>, R> {
 			@Nonnull RowReader<R> rowReader,
 			boolean isEntityResultType,
 			@Nonnull Results<R> results) {
-		// Each row of the query is a result, but a list of entities holds an entity
-		// just once, even when a join of the query repeats it, just as in readRows()
+		// Each numbered row of the query is a result, even when a join of the
+		// query repeats an entity, unless the caller asks for unique results
 		final boolean unique =
-				isEntityResultType && isAllowOrFilter()
+				isEntityResultType && uniqueSemantic == UniqueSemantic.FILTER
 						&& rowProcessingState.getQueryOptions().getTupleTransformer() == null;
 		final var identifiers = new HashSet<>();
 		int readRows = 0;

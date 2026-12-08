@@ -88,7 +88,7 @@ public class OneToManyEmbeddedIdFKTest {
 
 		scope.inTransaction(
 				session -> {
-					System system = session.createQuery( "from System e join e.users where e.id = :id", System.class )
+					System system = session.createQuery( "select distinct e from System e join e.users where e.id = :id", System.class )
 							.setParameter( "id", 1 ).uniqueResult();
 					assertThat( system, is( notNullValue() ) );
 					assertThat( system.getUsers().size(), is( 2 ) );

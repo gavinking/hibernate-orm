@@ -45,7 +45,7 @@ public class QueryToManyWithNestedToOneTest {
 			final SetJoin<ParentEntity, ValueEntity> valuesJoin = root.joinSet( "values" );
 			final Join<ValueEntity, KeyEntity> key = valuesJoin.join( "key" );
 			final ParentEntity result = session.createQuery(
-					cq.where( key.get( "keyValue" ).in( "key_1", "key_2" ) )
+					cq.where( key.get( "keyValue" ).in( "key_1", "key_2" ) ).distinct( true )
 			).getSingleResult();
 			assertThat( result.getValues() ).hasSize( 2 )
 					.extracting( ValueEntity::getKey )

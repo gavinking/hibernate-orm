@@ -40,7 +40,7 @@ public class JoinedInheritanceCircularBiDirectionalFetchTest {
 		scope.inTransaction( session -> {
 			//noinspection removal
 			final Cat result = session.createQuery(
-					"select cat from Cat cat join cat.legs leg",
+					"select distinct cat from Cat cat join cat.legs leg",
 					Cat.class
 			).getSingleResult();
 			assertThat( result.getName() ).isEqualTo( "gatta" );

@@ -242,10 +242,11 @@ class PolymorphicPaginationTest {
 	@Test
 	void entityAssociationProjection(SessionFactoryScope scope) {
 		scope.inTransaction( session -> {
+			// the parent of each entity is a result, even when it repeats a parent
 			final var page = session.createSelectionQuery(
 					"select e.parent " + QUERY + " order by e.id", Parent.class )
-					.setFirstResult( 1 ).setMaxResults( 1 ).list();
-			assertThat( page ).extracting( parent -> parent.id ).containsExactly( 2 );
+					.setFirstResult( 1 ).setMaxResults( 3 ).list();
+			assertThat( page ).extracting( parent -> parent.id ).containsExactly( 1, 1, 2 );
 		} );
 	}
 
@@ -375,8 +376,13 @@ class PolymorphicPaginationTest {
 	@Test
 	void collectionJoin(SessionFactoryScope scope) {
 		scope.inTransaction( session -> {
-			assertPage( session.createSelectionQuery( "select e " + QUERY + " join e.tags t", Base.class )
-					.setFirstResult( 1 ).setMaxResults( 5 ).list(), 1, 5 );
+			// each entity is a result once for each of its three tags
+			final String hql = "select e " + QUERY + " join e.tags t";
+			assertThat( ids( session.createSelectionQuery( hql, Base.class ).list() ) )
+					.hasSize( 18 ).containsOnly( 1, 2, 3, 4, 5, 6 );
+			assertThat( ids( session.createSelectionQuery( hql, Base.class )
+					.setFirstResult( 1 ).setMaxResults( 5 ).list() ) )
+					.hasSize( 5 ).isSubsetOf( 1, 2, 3, 4, 5, 6 );
 		} );
 	}
 

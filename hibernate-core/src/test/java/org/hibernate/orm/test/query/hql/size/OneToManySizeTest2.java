@@ -594,8 +594,9 @@ public class OneToManySizeTest2 {
 	}
 
 	private static int countNumberOfJoins(String query) {
-		String fromPart = query.toLowerCase( Locale.ROOT ).split( " from " )[1].split( " where " )[0];
-		return fromPart.split( "(\\sjoin\\s|,\\s)", -1 ).length - 1;
+		// including the joins of a derived table, whose rows are numbered
+		// before the fetched collections are joined
+		return query.toLowerCase( Locale.ROOT ).split( "\\sjoin\\s", -1 ).length - 1;
 	}
 
 }
