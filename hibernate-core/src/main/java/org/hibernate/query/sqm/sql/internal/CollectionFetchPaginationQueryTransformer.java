@@ -26,6 +26,7 @@ import org.hibernate.sql.ast.spi.query.select.SqlSelection;
 import org.hibernate.sql.ast.spi.SqlAstNode;
 import org.hibernate.sql.ast.spi.query.cte.CteContainer;
 import org.hibernate.sql.ast.spi.query.expression.ColumnReference;
+import org.hibernate.sql.ast.spi.query.expression.Over;
 import org.hibernate.sql.ast.spi.query.expression.Expression;
 import org.hibernate.sql.ast.spi.query.expression.QueryLiteral;
 import org.hibernate.sql.ast.spi.query.expression.QueryTransformer;
@@ -570,21 +571,52 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 		}
 	}
 
+	/// Collect the expressions which must be evaluated by the derived table, and
+	/// exposed as columns of it, instead of by the outer query. A window function
+	/// is evaluated over the rows of the query before they are limited, and before
+	/// the fetched collections are joined to them, and so it always belongs to the
+	/// derived table.
 	private Map<Expression, ColumnReference> collectProjectedExpressions(
 			QuerySpec querySpec, Set<String> outerAliases, String primaryAlias) {
 		final Map<Expression, ColumnReference> projectedExpressions = new LinkedHashMap<>();
-		if ( profileCollectionFetches != null ) {
-			for ( var selection : querySpec.getSelectClause().getSqlSelections() ) {
-				final var expression = selection.getExpression();
-				if ( expression.getColumnReference() == null
+		for ( var selection : querySpec.getSelectClause().getSqlSelections() ) {
+			final var expression = selection.getExpression();
+			if ( expression.getColumnReference() == null
+					&& ( profileCollectionFetches != null || containsWindowFunction( expression ) )
+					&& !sqlAstReferencesAnyAlias( expression, outerAliases, primaryAlias ) ) {
+				projectedExpressions.put( expression, new ColumnReference(
+						primaryAlias, "hibernate_expr_" + selection.getValuesArrayPosition(),
+						false, null, expression.getExpressionType().getSingleJdbcMapping() ) );
+			}
+		}
+		if ( querySpec.hasSortSpecifications() ) {
+			final var sortSpecifications = querySpec.getSortSpecifications();
+			for ( int i = 0; i < sortSpecifications.size(); i++ ) {
+				final var expression = sortSpecifications.get( i ).getSortExpression();
+				if ( !( expression instanceof SqlSelectionExpression )
+						&& !projectedExpressions.containsKey( expression )
+						&& containsWindowFunction( expression )
 						&& !sqlAstReferencesAnyAlias( expression, outerAliases, primaryAlias ) ) {
 					projectedExpressions.put( expression, new ColumnReference(
-							primaryAlias, "hibernate_expr_" + selection.getValuesArrayPosition(),
+							primaryAlias, "hibernate_sort_" + i,
 							false, null, expression.getExpressionType().getSingleJdbcMapping() ) );
 				}
 			}
 		}
 		return projectedExpressions;
+	}
+
+	private static boolean containsWindowFunction(SqlAstNode node) {
+		class Walker extends AbstractSqlAstWalker {
+			boolean found = false;
+			@Override
+			public void visitOver(Over<?> over) {
+				found = true;
+			}
+		}
+		final var walker = new Walker();
+		node.accept( walker );
+		return walker.found;
 	}
 
 	private static void addProjectedExpressions(
