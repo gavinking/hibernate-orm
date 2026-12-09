@@ -163,13 +163,32 @@ public class SqmQuerySpec<T> extends SqmQueryPart<T>
 		this.fromClause = fromClause == null ? new SqmFromClause() : fromClause;
 	}
 
+	/**
+	 * The items which this query selects, which, when its select clause is empty,
+	 * as it is for a criteria query with no explicit selection, is its first root.
+	 */
+	private @Nonnull List<? extends SqmSelectableNode<?>> selectedNodes() {
+		final var selections = selectClause.getSelections();
+		if ( selections.isEmpty() ) {
+			final var roots = fromClause.getRoots();
+			return roots.isEmpty() ? List.of() : List.of( roots.get( 0 ) );
+		}
+		else {
+			final List<SqmSelectableNode<?>> nodes = new ArrayList<>( selections.size() );
+			for ( var selection : selections ) {
+				nodes.add( selection.getSelectableNode() );
+			}
+			return nodes;
+		}
+	}
+
 	public boolean producesUniqueResults() {
 		if ( fromClause.getRoots().size() != 1 ) {
 			return false;
 		}
 		final var sqmRoot = fromClause.getRoots().get( 0 );
-		final var selections = selectClause.getSelections();
-		if ( selections.size() != 1 || selections.get( 0 ).getSelectableNode() != sqmRoot ) {
+		final var selections = selectedNodes();
+		if ( selections.size() != 1 || selections.get( 0 ) != sqmRoot ) {
 			// If we select anything but the query root, let's be pessimistic about unique results
 			return false;
 		}
@@ -202,8 +221,7 @@ public class SqmQuerySpec<T> extends SqmQueryPart<T>
 		}
 		final var sqmRoot = fromClause.getRoots().get( 0 );
 		boolean selectsRoot = false;
-		for ( var selection : selectClause.getSelections() ) {
-			final var node = selection.getSelectableNode();
+		for ( var node : selectedNodes() ) {
 			if ( selectsCollection( node ) || selectsMoreThanStateOfRoot( node ) ) {
 				return false;
 			}
@@ -224,8 +242,8 @@ public class SqmQuerySpec<T> extends SqmQueryPart<T>
 			return true;
 		}
 		final var walker = new AcrossRowsWalker();
-		for ( var selection : selectClause.getSelections() ) {
-			selection.getSelectableNode().accept( walker );
+		for ( var node : selectedNodes() ) {
+			node.accept( walker );
 		}
 		return walker.acrossRows;
 	}
@@ -291,8 +309,8 @@ public class SqmQuerySpec<T> extends SqmQueryPart<T>
 			return false;
 		}
 		final List<SqmPath<?>> paths = new ArrayList<>();
-		for ( var selection : selectClause.getSelections() ) {
-			if ( !collectSelectedPaths( selection.getSelectableNode(), paths ) ) {
+		for ( var node : selectedNodes() ) {
+			if ( !collectSelectedPaths( node, paths ) ) {
 				return false;
 			}
 		}
@@ -342,8 +360,7 @@ public class SqmQuerySpec<T> extends SqmQueryPart<T>
 	 * such a join is a join of the rows of the query.
 	 */
 	public boolean selectsElementsAsRows() {
-		for ( var selection : selectClause.getSelections() ) {
-			final var node = selection.getSelectableNode();
+		for ( var node : selectedNodes() ) {
 			if ( selectsCollection( node ) || refersToCollectionElement( node ) ) {
 				return true;
 			}
@@ -595,14 +612,14 @@ public class SqmQuerySpec<T> extends SqmQueryPart<T>
 	 */
 	public boolean selectsSameRootAs(@Nonnull SqmQuerySpec<?> querySpec) {
 		final var roots = fromClause.getRoots();
-		final var selections = selectClause.getSelections();
+		final var selections = selectedNodes();
 		if ( roots.size() != 1 || selections.size() != 1 ) {
 			return false;
 		}
 		else {
 			final var root = roots.get( 0 );
 			final var otherRoots = querySpec.getFromClause().getRoots();
-			return selections.get( 0 ).getSelectableNode() == root
+			return selections.get( 0 ) == root
 				&& !otherRoots.isEmpty()
 				&& root.getEntityName().equals( otherRoots.get( 0 ).getEntityName() );
 		}
