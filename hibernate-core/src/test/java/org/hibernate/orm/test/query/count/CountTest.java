@@ -155,6 +155,10 @@ public class CountTest {
 			assertResultCount(session, 1, "select b.title, a from Book b join b.authors a join fetch a.aliases");
 			assertResultCount(session, 1, "select b, p from Book b left join b.publisher p join fetch b.authors");
 			assertResultCount(session, 3, "select b, a from Book b left join b.authors a left join fetch a.aliases");
+			assertResultCount(session, 2, "select a from Author a left join fetch a.aliases where a.name = 'Gavin'"
+					+ " union all select a from Author a left join fetch a.aliases where a.name = 'Christian'");
+			assertResultCount(session, 1, "select a from Author a join fetch a.aliases where a.name = 'Gavin'"
+					+ " union all select a from Author a join fetch a.aliases where a.name = 'Christian'");
 		});
 		CriteriaBuilder builder = scope.getSessionFactory().getCriteriaBuilder();
 		scope.inSession(session -> {

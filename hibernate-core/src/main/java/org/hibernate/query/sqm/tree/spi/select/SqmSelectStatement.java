@@ -608,9 +608,7 @@ public class SqmSelectStatement<T> extends AbstractSqmSelectQuery<T>
 				// a fetch join never adds results, but an inner fetch
 				// join of a collection removes the results which have
 				// no element, so test for the existence of an element
-				for ( SqmRoot<?> root : querySpec.getRootList() ) {
-					root.removeFetchJoins( fetch -> querySpec.applyPredicate( existsElement( copy, fetch ) ) );
-				}
+				replaceFetchJoins( copy, querySpec );
 				querySpec.getSelectClause().setSelection( nodeBuilder().count() );
 				if ( querySpec.getFetch() == null && querySpec.getOffset() == null ) {
 					querySpec.setOrderByClause( null );
@@ -638,7 +636,10 @@ public class SqmSelectStatement<T> extends AbstractSqmSelectQuery<T>
 				return copy;
 			}
 		}
-		// we have to wrap query in an outer query
+		// we have to wrap query in an outer query, where a fetch join
+		// would just be a join, which might add rows, so remove fetch
+		// joins from the query wherever we can
+		removeFetchJoins( copy, queryPart );
 		//TODO: do some deeper analysis for unions (simplify their select lists)
 		aliasSelections( queryPart );
 		final SqmSelectStatement<Long> query = nodeBuilder().createQuery( Long.class );
@@ -650,6 +651,34 @@ public class SqmSelectStatement<T> extends AbstractSqmSelectQuery<T>
 		}
 		query.addCteStatements( copy.getCteStatementMap() );
 		return query;
+	}
+
+	/**
+	 * Remove the fetch joins of every query of the given query part, wherever
+	 * they {@linkplain #removesFetchJoins may be removed}.
+	 */
+	private void removeFetchJoins(@Nonnull SqmSelectStatement<?> statement, @Nonnull SqmQueryPart<?> queryPart) {
+		if ( queryPart.isSimpleQueryPart() ) {
+			final SqmQuerySpec<?> querySpec = queryPart.getFirstQuerySpec();
+			if ( removesFetchJoins( querySpec ) ) {
+				replaceFetchJoins( statement, querySpec );
+			}
+		}
+		else {
+			for ( var part : ( (SqmQueryGroup<?>) queryPart ).getQueryParts() ) {
+				removeFetchJoins( statement, part );
+			}
+		}
+	}
+
+	/**
+	 * Remove the fetch joins of the given query, replacing each inner fetch
+	 * join of a collection with a test for the existence of an element.
+	 */
+	private void replaceFetchJoins(@Nonnull SqmSelectStatement<?> statement, @Nonnull SqmQuerySpec<?> querySpec) {
+		for ( SqmRoot<?> root : querySpec.getRootList() ) {
+			root.removeFetchJoins( fetch -> querySpec.applyPredicate( existsElement( statement, fetch ) ) );
+		}
 	}
 
 	/**
@@ -684,6 +713,9 @@ public class SqmSelectStatement<T> extends AbstractSqmSelectQuery<T>
 		final var restriction = querySpec.getRestriction();
 		if ( restriction != null ) {
 			restriction.accept( visitor );
+		}
+		for ( var expression : querySpec.getGroupByClauseExpressions() ) {
+			expression.accept( visitor );
 		}
 		final var having = querySpec.getHavingClausePredicate();
 		if ( having != null ) {
