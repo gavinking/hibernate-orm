@@ -9,6 +9,7 @@ import java.util.Set;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.hibernate.metamodel.mapping.EntityMappingType;
+import org.hibernate.metamodel.mapping.internal.ManyToManyCollectionPart;
 import org.hibernate.metamodel.spi.MappingMetamodelImplementor;
 import org.hibernate.query.SortDirection;
 import org.hibernate.query.sqm.sql.spi.SqmToSqlAstConverter;
@@ -37,8 +38,10 @@ import org.hibernate.type.BasicType;
 /// so that the rows which a fetch join adds to a row of the query are read
 /// together with it, as scrolling the results requires.
 ///
-/// This is used when the rows of the query can't be numbered in a derived table,
-/// and so the query is read in full, and paginated in memory.
+/// This is used when the rows of the query can't be numbered in a derived table.
+/// When the query is paginated, its pagination is applied in a derived table, if
+/// possible, which then holds these identifiers in place of a row number, or else
+/// the query is read in full, and paginated in memory.
 ///
 /// @see CollectionFetchPaginationQueryTransformer
 public class ResultRowIdentifierQueryTransformer implements QueryTransformer {
@@ -66,8 +69,7 @@ public class ResultRowIdentifierQueryTransformer implements QueryTransformer {
 			final var entity = metamodel.findEntityDescriptor(
 					element.getReferencedPathSource().getBindableJavaType() );
 			if ( entity == null ) {
-				if ( element instanceof SqmAttributeJoin<?, ?> join && !join.getAttribute().isCollection() ) {
-					// an embedded value never multiplies the rows
+				if ( neverMultipliesRows( element ) ) {
 					continue;
 				}
 				return null;
@@ -82,6 +84,58 @@ public class ResultRowIdentifierQueryTransformer implements QueryTransformer {
 		return new ResultRowIdentifierQueryTransformer( tableGroups, entities );
 	}
 
+	/// Whether the rows made up of the given elements of the from clause can be
+	/// identified by the identifiers of the entities among them.
+	public static boolean canIdentify(
+			@Nonnull List<SqmFrom<?, ?>> elementsOfRows,
+			@Nonnull MappingMetamodelImplementor metamodel) {
+		for ( var element : elementsOfRows ) {
+			if ( metamodel.findEntityDescriptor( element.getReferencedPathSource().getBindableJavaType() ) == null
+					&& !neverMultipliesRows( element ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static boolean neverMultipliesRows(@Nonnull SqmFrom<?, ?> element) {
+		// an embedded value never multiplies the rows
+		return element instanceof SqmAttributeJoin<?, ?> join && !join.getAttribute().isCollection();
+	}
+
+	/// The columns which hold the identifiers of the entities which make up a row.
+	@Nonnull List<ColumnReference> identifierColumns() {
+		final List<ColumnReference> columns = new ArrayList<>();
+		for ( int i = 0; i < tableGroups.size(); i++ ) {
+			final var tableGroup = tableGroups.get( i );
+			if ( tableGroup instanceof PluralTableGroup pluralTableGroup
+					&& pluralTableGroup.getModelPart().getElementDescriptor()
+							instanceof ManyToManyCollectionPart element ) {
+				// the foreign key in the collection table identifies the element,
+				// without a join of the table of the entity
+				final var foreignKey = element.getForeignKeyDescriptor();
+				final var keyTable = pluralTableGroup.resolveTableReference(
+						pluralTableGroup.getNavigablePath(),
+						foreignKey.getKeyTable()
+				);
+				foreignKey.getKeyPart().forEachSelectable( (index, selectable) ->
+						columns.add( new ColumnReference( keyTable, selectable ) ) );
+			}
+			else {
+				entities.get( i ).getIdentifierMapping().forEachSelectable( (index, selectable) ->
+						columns.add( new ColumnReference(
+								tableGroup.resolveTableReference(
+										tableGroup.getNavigablePath(),
+										selectable.getContainingTableExpression()
+								),
+								selectable
+						) )
+				);
+			}
+		}
+		return columns;
+	}
+
 	@Override
 	public @Nonnull QuerySpec transform(
 			@Nullable CteContainer cteContainer,
@@ -91,37 +145,33 @@ public class ResultRowIdentifierQueryTransformer implements QueryTransformer {
 			// the identifiers would defeat the distinct
 			return querySpec;
 		}
-		final var selectClause = querySpec.getSelectClause();
 		final List<SortSpecification> identifierSortSpecifications = new ArrayList<>();
-		for ( int i = 0; i < tableGroups.size(); i++ ) {
-			final var tableGroup = tableGroups.get( i );
-			entities.get( i ).getIdentifierMapping().forEachSelectable( (index, selectable) -> {
-				final var column = new ColumnReference(
-						tableGroup.resolveTableReference(
-								tableGroup.getNavigablePath(),
-								selectable.getContainingTableExpression()
-						),
-						selectable
-				);
-				int jdbcPosition = 1;
-				for ( var selection : selectClause.getSqlSelections() ) {
-					if ( !selection.isVirtual() ) {
-						jdbcPosition++;
-					}
-				}
-				selectClause.addSqlSelection( new ResultRowIdentifierSelection(
-						jdbcPosition,
-						selectClause.getSqlSelections().size(),
-						column,
-						(BasicType<?>) selectable.getJdbcMapping()
-				) );
-				if ( !isOrderedBy( querySpec.getSortSpecifications(), column ) ) {
-					identifierSortSpecifications.add( new SortSpecification( column, SortDirection.ASCENDING ) );
-				}
-			} );
+		for ( var column : identifierColumns() ) {
+			addResultRowIdentifierSelection( querySpec, column );
+			if ( !isOrderedBy( querySpec.getSortSpecifications(), column ) ) {
+				identifierSortSpecifications.add( new SortSpecification( column, SortDirection.ASCENDING ) );
+			}
 		}
 		addSortSpecifications( querySpec, identifierSortSpecifications );
 		return querySpec;
+	}
+
+	/// Add a selection of the given column which identifies, along with the other
+	/// such selections, the row of the query to which a row of the result belongs.
+	static void addResultRowIdentifierSelection(@Nonnull QuerySpec querySpec, @Nonnull ColumnReference column) {
+		final var selectClause = querySpec.getSelectClause();
+		int jdbcPosition = 1;
+		for ( var selection : selectClause.getSqlSelections() ) {
+			if ( !selection.isVirtual() ) {
+				jdbcPosition++;
+			}
+		}
+		selectClause.addSqlSelection( new ResultRowIdentifierSelection(
+				jdbcPosition,
+				selectClause.getSqlSelections().size(),
+				column,
+				(BasicType<?>) column.getJdbcMapping()
+		) );
 	}
 
 	private static void addSortSpecifications(

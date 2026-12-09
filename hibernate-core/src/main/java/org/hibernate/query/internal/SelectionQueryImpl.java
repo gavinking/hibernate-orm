@@ -112,6 +112,7 @@ import static org.hibernate.query.internal.SqlOmittingQueryOptions.omitSqlQueryO
 import static org.hibernate.query.sqm.internal.AppliedGraphs.containsCollectionFetches;
 import static org.hibernate.query.sqm.internal.SqmInterpretationsKey.createInterpretationsKey;
 import static org.hibernate.query.sqm.internal.SqmUtil.validateCriteriaQuery;
+import static org.hibernate.query.sqm.sql.spi.BaseSqmToSqlAstConverter.identifiesFetchedRows;
 import static org.hibernate.query.sqm.tree.spi.SqmCopyContext.noParamCopyContext;
 import static org.hibernate.query.sqm.tree.spi.SqmCopyContext.simpleContext;
 
@@ -1029,10 +1030,17 @@ public class SelectionQueryImpl<R>
 				statement.containsCollectionFetches()
 						|| containsCollectionFetches( queryOptions )
 						|| hasLimit && hasCollectionFetchesViaFetchProfiles();
-		final var results = resolveQueryPlan().performScroll(
-				scrollMode,
-				scrollExecutionContext( statement, hasLimit, containsCollectionFetches )
-		);
+		// The results of a distinct query which fetches a collection, and whose rows
+		// may repeat an entity it selects, are made distinct in memory, which a scroll
+		// over its rows can't do
+		final var results =
+				needsDistinct( containsCollectionFetches, hasLimit, statement )
+						&& identifiesFetchedRows( statement )
+						? null
+						: resolveQueryPlan().performScroll(
+								scrollMode,
+								scrollExecutionContext( statement, hasLimit, containsCollectionFetches )
+						);
 		// Use list execution so pagination, transformations, and duplicate handling
 		// are identical to getResultList(), including for tuple and set queries.
 		if ( results != null ) {
@@ -1528,12 +1536,12 @@ public class SelectionQueryImpl<R>
 				&& !fetchedByGraphOrProfile ) {
 			return false;
 		}
-		// Mirror the converter: when the rows of the query are identified by the
-		// identifiers of the entities which make them up, and not numbered in a
-		// derived table, the query is read in full, and paginated in memory
+		// Mirror the converter: when the rows of the query must be identified, but
+		// can't be identified in a derived table, the query is read in full, and
+		// paginated in memory
 		final var statement = getSqmStatement();
 		return !BaseSqmToSqlAstConverter.identifiesFetchedRows( statement )
-			|| BaseSqmToSqlAstConverter.numbersRowsInDerivedTable( statement, sessionFactory );
+			|| BaseSqmToSqlAstConverter.paginatesRowsInDerivedTable( statement, sessionFactory );
 	}
 
 	private boolean hasCollectionFetchesViaGraphOrProfile(

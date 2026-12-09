@@ -692,7 +692,9 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 	 * When possible, the rows are {@linkplain #numbersRowsInDerivedTable numbered
 	 * in a derived table} which holds the query without its fetched collections.
 	 * Otherwise, the identifiers of the entities which make up the row identify
-	 * it, and the query is read in full, and paginated in memory.
+	 * it, and a paginated query is {@linkplain #paginatesRowsInDerivedTable still
+	 * paginated in a derived table} when possible, or else it is read in full,
+	 * and paginated in memory.
 	 *
 	 * @see SqmQueryPart#mergesRepeatedEntities()
 	 */
@@ -717,7 +719,27 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 	public static boolean numbersRowsInDerivedTable(
 			@Nonnull SqmSelectStatement<?> selectStatement,
 			@Nonnull SessionFactoryImplementor factory) {
-		return canNumberQueryRows( factory );
+		// the results of a distinct query are its distinct selections, and not
+		// its rows, so numbering the rows would paginate the wrong thing
+		return !selectStatement.usesDistinct() && canNumberQueryRows( factory );
+	}
+
+	/**
+	 * Whether the rows of the given query, which {@linkplain #identifiesFetchedRows
+	 * must be identified}, are paginated in a derived table which holds the query
+	 * without its fetched collections. The rows are either {@linkplain
+	 * #numbersRowsInDerivedTable numbered}, or the derived table holds the
+	 * identifiers of the entities which make up each row.
+	 */
+	public static boolean paginatesRowsInDerivedTable(
+			@Nonnull SqmSelectStatement<?> selectStatement,
+			@Nonnull SessionFactoryImplementor factory) {
+		return numbersRowsInDerivedTable( selectStatement, factory )
+			|| !selectStatement.usesDistinct()
+				&& ResultRowIdentifierQueryTransformer.canIdentify(
+						selectStatement.getQueryPart().getFirstQuerySpec().getFromElementsOfRows(),
+						factory.getMappingMetamodel()
+				);
 	}
 
 	/**
@@ -2304,9 +2326,13 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 						new CollectionFetchPaginationQueryTransformer( queryOptions.isScrollExecution(), true )
 				);
 			}
-			else {
-				// The identifiers of the entities which make up a row identify it, and so
-				// the query is read in full, and the caller paginates it in memory
+			// The results of a distinct query are its distinct selections, which the
+			// caller finds in memory, after reading the query in full, and then it
+			// paginates them. Otherwise, the identifiers of the entities which make up
+			// a row identify it, and a paginated query is paginated in a derived table
+			// which holds them, if possible, or else it is read in full, and paginated
+			// in memory.
+			else if ( !selectStatement.usesDistinct() ) {
 				final var transformer = ResultRowIdentifierQueryTransformer.create(
 						selectStatement.getQueryPart().getFirstQuerySpec().getFromElementsOfRows(),
 						getFromClauseAccess(),
@@ -2319,7 +2345,15 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 									+ " cannot number the rows of a query"
 					);
 				}
-				registerQueryTransformer( transformer );
+				if ( canPushPaginationDown( sqmQueryPart, sqlQueryPart.getFirstQuerySpec() ) ) {
+					applyPushedDownOffsetAndFetch( sqmQueryPart, sqlQueryPart );
+					registerQueryTransformer(
+							new CollectionFetchPaginationQueryTransformer( queryOptions.isScrollExecution(), transformer )
+					);
+				}
+				else {
+					registerQueryTransformer( transformer );
+				}
 			}
 		}
 		else if ( sqlQueryPart.isRoot() && queryOptions.isLimitInMemoryEnabled() == TRUE ) {
@@ -2482,9 +2516,9 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 			return false;
 		}
 		else if ( root && identifiesFetchedRows()
-				&& !numbersRowsInDerivedTable( (SqmSelectStatement<?>) statement, creationContext.getSessionFactory() ) ) {
-			// The rows of the query are identified by the identifiers of the entities
-			// which make them up, and so the caller paginates the query in memory
+				&& !paginatesRowsInDerivedTable( (SqmSelectStatement<?>) statement, creationContext.getSessionFactory() ) ) {
+			// The rows of the query can't be identified in a derived table, and so the
+			// caller paginates the query in memory
 			return false;
 		}
 		else if ( isPercentFetch( sqmQueryPart ) && !canRenderPercentFetchInSubquery() ) {
