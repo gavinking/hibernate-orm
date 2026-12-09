@@ -38,10 +38,8 @@ import org.hibernate.type.BasicType;
 /// so that the rows which a fetch join adds to a row of the query are read
 /// together with it, as scrolling the results requires.
 ///
-/// This is used when the rows of the query can't be numbered in a derived table.
-/// When the query is paginated, its pagination is applied in a derived table, if
-/// possible, which then holds these identifiers in place of a row number, or else
-/// the query is read in full, and paginated in memory.
+/// This is used when the rows of the query can't be numbered in a derived table,
+/// and so the query is read in full, and paginated in memory.
 ///
 /// @see CollectionFetchPaginationQueryTransformer
 public class ResultRowIdentifierQueryTransformer implements QueryTransformer {
@@ -69,7 +67,8 @@ public class ResultRowIdentifierQueryTransformer implements QueryTransformer {
 			final var entity = metamodel.findEntityDescriptor(
 					element.getReferencedPathSource().getBindableJavaType() );
 			if ( entity == null ) {
-				if ( neverMultipliesRows( element ) ) {
+				if ( element instanceof SqmAttributeJoin<?, ?> join && !join.getAttribute().isCollection() ) {
+					// an embedded value never multiplies the rows
 					continue;
 				}
 				return null;
@@ -84,27 +83,25 @@ public class ResultRowIdentifierQueryTransformer implements QueryTransformer {
 		return new ResultRowIdentifierQueryTransformer( tableGroups, entities );
 	}
 
-	/// Whether the rows made up of the given elements of the from clause can be
-	/// identified by the identifiers of the entities among them.
-	public static boolean canIdentify(
-			@Nonnull List<SqmFrom<?, ?>> elementsOfRows,
-			@Nonnull MappingMetamodelImplementor metamodel) {
-		for ( var element : elementsOfRows ) {
-			if ( metamodel.findEntityDescriptor( element.getReferencedPathSource().getBindableJavaType() ) == null
-					&& !neverMultipliesRows( element ) ) {
-				return false;
+	/// Whether no two rows of the query can have the same identifiers. That's not
+	/// the case when the query joins a collection which has a collection table, and
+	/// which may hold the same entity twice, as a bag, a list, or a map may, since
+	/// two rows then differ only in an index of the collection or in no column.
+	public boolean identifiesEveryRow() {
+		for ( var tableGroup : tableGroups ) {
+			if ( tableGroup instanceof PluralTableGroup pluralTableGroup ) {
+				final var collection = pluralTableGroup.getModelPart().getCollectionDescriptor();
+				if ( !collection.isOneToMany()
+						&& !collection.getCollectionSemantics().getCollectionClassification().isSet() ) {
+					return false;
+				}
 			}
 		}
 		return true;
 	}
 
-	private static boolean neverMultipliesRows(@Nonnull SqmFrom<?, ?> element) {
-		// an embedded value never multiplies the rows
-		return element instanceof SqmAttributeJoin<?, ?> join && !join.getAttribute().isCollection();
-	}
-
 	/// The columns which hold the identifiers of the entities which make up a row.
-	@Nonnull List<ColumnReference> identifierColumns() {
+	private @Nonnull List<ColumnReference> identifierColumns() {
 		final List<ColumnReference> columns = new ArrayList<>();
 		for ( int i = 0; i < tableGroups.size(); i++ ) {
 			final var tableGroup = tableGroups.get( i );
@@ -158,7 +155,7 @@ public class ResultRowIdentifierQueryTransformer implements QueryTransformer {
 
 	/// Add a selection of the given column which identifies, along with the other
 	/// such selections, the row of the query to which a row of the result belongs.
-	static void addResultRowIdentifierSelection(@Nonnull QuerySpec querySpec, @Nonnull ColumnReference column) {
+	private static void addResultRowIdentifierSelection(@Nonnull QuerySpec querySpec, @Nonnull ColumnReference column) {
 		final var selectClause = querySpec.getSelectClause();
 		int jdbcPosition = 1;
 		for ( var selection : selectClause.getSqlSelections() ) {

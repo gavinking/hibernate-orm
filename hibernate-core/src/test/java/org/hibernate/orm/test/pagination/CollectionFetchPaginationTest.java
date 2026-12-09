@@ -592,6 +592,8 @@ public class CollectionFetchPaginationTest {
 	}
 
 	@Test
+	@RequiresDialectFeature(feature = CollectionFetchPaginationAppliedGraphTest.PaginatesNumberedRows.class)
+	@Jira("https://hibernate.atlassian.net/browse/HHH-20178")
 	void fetchJoinWithMultipleRootsAndPositionalOrderBy(SessionFactoryScope scope) {
 		final CollectingStatementObserver sql = scope.getCollectingStatementObserver();
 		scope.inTransaction( s -> {
@@ -618,6 +620,8 @@ public class CollectionFetchPaginationTest {
 	}
 
 	@Test
+	@RequiresDialectFeature(feature = CollectionFetchPaginationAppliedGraphTest.PaginatesNumberedRows.class)
+	@Jira("https://hibernate.atlassian.net/browse/HHH-20178")
 	void fetchJoinWithMultipleRootsAndPositionalExpressionOrderBy(SessionFactoryScope scope) {
 		final CollectingStatementObserver sql = scope.getCollectingStatementObserver();
 		scope.inTransaction( s -> {

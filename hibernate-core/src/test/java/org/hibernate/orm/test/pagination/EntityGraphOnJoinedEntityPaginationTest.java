@@ -25,7 +25,6 @@ import org.hibernate.graph.RootGraph;
 import org.hibernate.jpa.HibernateHints;
 import org.hibernate.query.SelectionQuery;
 
-import org.hibernate.testing.orm.junit.DialectFeatureChecks;
 import org.hibernate.testing.orm.junit.DomainModel;
 import org.hibernate.testing.orm.junit.Jira;
 import org.hibernate.testing.orm.junit.RequiresDialectFeature;
@@ -277,7 +276,8 @@ class EntityGraphOnJoinedEntityPaginationTest {
 	}
 
 	@Test
-	@RequiresDialectFeature(feature = DialectFeatureChecks.SupportsOffsetInSubquery.class)
+	@RequiresDialectFeature(feature = CollectionFetchPaginationAppliedGraphTest.PaginatesNumberedRows.class)
+	@Jira("https://hibernate.atlassian.net/browse/HHH-20178")
 	void paginatesInDerivedTable(SessionFactoryScope scope) {
 		final var inspector = scope.getCollectingStatementInspector();
 		for ( var testCase : CASES ) {

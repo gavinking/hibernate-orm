@@ -1536,12 +1536,12 @@ public class SelectionQueryImpl<R>
 				&& !fetchedByGraphOrProfile ) {
 			return false;
 		}
-		// Mirror the converter: when the rows of the query must be identified, but
-		// can't be identified in a derived table, the query is read in full, and
-		// paginated in memory
+		// Mirror the converter: when the rows of the query are identified by the
+		// identifiers of the entities which make them up, and not numbered in a
+		// derived table, the query is read in full, and paginated in memory
 		final var statement = getSqmStatement();
 		return !BaseSqmToSqlAstConverter.identifiesFetchedRows( statement )
-			|| BaseSqmToSqlAstConverter.paginatesRowsInDerivedTable( statement, sessionFactory );
+			|| BaseSqmToSqlAstConverter.numbersRowsInDerivedTable( statement, sessionFactory );
 	}
 
 	private boolean hasCollectionFetchesViaGraphOrProfile(
