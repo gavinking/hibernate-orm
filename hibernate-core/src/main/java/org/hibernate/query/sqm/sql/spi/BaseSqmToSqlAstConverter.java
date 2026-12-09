@@ -90,6 +90,7 @@ import org.hibernate.persister.entity.EntityNameUse;
 import org.hibernate.persister.entity.EntityPersister;
 import org.hibernate.query.SemanticException;
 import org.hibernate.query.SortDirection;
+import org.hibernate.query.TupleTransformer;
 import org.hibernate.query.common.FetchClauseType;
 import org.hibernate.query.common.TemporalUnit;
 import org.hibernate.query.criteria.JpaCteCriteriaAttribute;
@@ -518,6 +519,15 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 	private final Set<TableGroup> profileCollectionFetches = new HashSet<>();
 	private final boolean preserveQueryRows;
 	private final boolean rootIdentifiesQueryRows;
+	private final @Nullable Class<?> resultType;
+	/**
+	 * Whether the rows of the query are numbered, so that the rows which fetched
+	 * collections add to one of them are merged into one result, or null if not
+	 * yet determined.
+	 *
+	 * @see #numbersFetchedRows(SqmSelectStatement, Class, TupleTransformer, MappingMetamodelImplementor)
+	 */
+	private @Nullable Boolean numberFetchedRows;
 	/**
 	 * Whether an entity graph or fetch profile fetches a collection which the
 	 * query also joins, through a join of its own. Every row of the query then
@@ -578,6 +588,7 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 		this.jpaQueryComplianceEnabled = creationContext.isJpaQueryComplianceEnabled();
 
 		this.statement = request.statement();
+		this.resultType = request.resultType();
 		this.currentSqmStatement = statement;
 		this.deduplicateSelectionItems = request.deduplicateSelectionItems();
 
@@ -642,18 +653,93 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 		if ( !request.loadQueryInfluencers().hasEnabledFetchProfiles() ) {
 			return false;
 		}
+		// Explicit collection fetches retain their existing result and pagination semantics.
+		return !selectStatement.containsCollectionFetches()
+				&& canNumberQueryRows( creationContext.getSessionFactory() )
+				&& !returnsEntities(
+						selectStatement,
+						request.resultType(),
+						request.queryOptions().getTupleTransformer(),
+						creationContext.getMappingMetamodel()
+				);
+	}
+
+	/**
+	 * Whether the given query returns a list of entities, from which duplicate
+	 * instances are removed, rather than arrays, tuples, or other objects.
+	 */
+	private static boolean returnsEntities(
+			@Nonnull SqmSelectStatement<?> selectStatement,
+			@Nullable Class<?> resultType,
+			@Nullable TupleTransformer<?> tupleTransformer,
+			@Nonnull MappingMetamodelImplementor metamodel) {
 		final var selections = selectStatement.getQueryPart().getFirstQuerySpec().getSelectClause().getSelections();
 		final var selectedType = selections.size() == 1
 				? selections.get( 0 ).getSelectableNode().getJavaTypeIfKnown()
 				: null;
-		final var resultType = request.resultType();
-		// Explicit collection fetches retain their existing result and pagination semantics.
-		return !selectStatement.containsCollectionFetches()
-				&& canNumberQueryRows( creationContext.getSessionFactory() )
-				&& ( selectedType == null || creationContext.getMappingMetamodel().findEntityDescriptor( selectedType ) == null
-						|| request.queryOptions().getTupleTransformer() != null
-						|| resultType != null && resultType != Object.class
-								&& creationContext.getMappingMetamodel().findEntityDescriptor( resultType ) == null );
+		return selectedType != null && metamodel.findEntityDescriptor( selectedType ) != null
+			&& tupleTransformer == null
+			&& ( resultType == null || resultType == Object.class
+					|| metamodel.findEntityDescriptor( resultType ) != null );
+	}
+
+	/**
+	 * Whether the rows of the given query are numbered, so that the rows which
+	 * fetched collections add to one row of the query are merged into one result.
+	 * A fetch join never changes the number of results of a query, and when the
+	 * query does not return entities, and the entities it selects do not identify
+	 * its rows, only the number of a row tells which rows a fetch join added to it.
+	 * <p>
+	 * The rows are numbered in a derived table which holds the query without its
+	 * fetched collections, and so this requires a query with a single root. Values
+	 * computed from several rows, by an aggregate or window function, are computed
+	 * in the derived table too, so that the rows which fetched collections add do
+	 * not change them.
+	 *
+	 * @see SqmQueryPart#mergesRepeatedEntities()
+	 */
+	public static boolean numbersFetchedRows(
+			@Nonnull SqmSelectStatement<?> selectStatement,
+			@Nullable Class<?> resultType,
+			@Nullable TupleTransformer<?> tupleTransformer,
+			@Nonnull MappingMetamodelImplementor metamodel) {
+		final var queryPart = selectStatement.getQueryPart();
+		final var querySpec = queryPart.getFirstQuerySpec();
+		return queryPart == querySpec
+			&& querySpec.getFromClause().getRoots().size() == 1
+			&& !returnsEntities( selectStatement, resultType, tupleTransformer, metamodel )
+			&& !querySpec.selectsElementsAsRows()
+			&& !querySpec.mergesRepeatedEntities();
+	}
+
+	/**
+	 * Whether the rows of this query are numbered in a derived table, which then
+	 * also applies its pagination.
+	 */
+	private boolean numbersFetchedRows(@Nonnull QuerySpec sqlQuerySpec) {
+		return currentClauseStack.isEmpty()
+			&& sqlQuerySpec.isRoot()
+			&& numbersFetchedRows()
+			&& canNumberQueryRows( creationContext.getSessionFactory() );
+	}
+
+	/**
+	 * Whether the query fetches a collection, and its rows are numbered so that
+	 * the rows which the fetch adds to one of them are merged into one result.
+	 */
+	private boolean numbersFetchedRows() {
+		if ( !containsCollectionFetches || !( statement instanceof SqmSelectStatement<?> selectStatement ) ) {
+			return false;
+		}
+		if ( numberFetchedRows == null ) {
+			numberFetchedRows = numbersFetchedRows(
+					selectStatement,
+					resultType,
+					queryOptions.getTupleTransformer(),
+					creationContext.getMappingMetamodel()
+			);
+		}
+		return numberFetchedRows;
 	}
 
 	private SessionFactoryImplementor getSessionFactory() {
@@ -2212,6 +2298,18 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 			registerQueryTransformer( new CollectionFetchPaginationQueryTransformer(
 					queryOptions.isScrollExecution(), profileCollectionFetches ) );
 		}
+		else if ( sqlQueryPart.isRoot() && sqlQueryPart == sqlQueryPart.getFirstQuerySpec()
+				&& numbersFetchedRows( sqlQueryPart.getFirstQuerySpec() ) ) {
+			// The rows of the query are numbered in a derived table, with the fetched
+			// collections joined outside, so that the rows which they add to a row of
+			// the query are merged into one result, whether it is paginated or not
+			if ( canPushPaginationDown( sqmQueryPart, sqlQueryPart.getFirstQuerySpec() ) ) {
+				applyPushedDownOffsetAndFetch( sqmQueryPart, sqlQueryPart );
+			}
+			registerQueryTransformer(
+					new CollectionFetchPaginationQueryTransformer( queryOptions.isScrollExecution(), true )
+			);
+		}
 		else if ( sqlQueryPart.isRoot() && queryOptions.isLimitInMemoryEnabled() == TRUE ) {
 			// Suppress SQL-level pagination for the top-level query so the runtime
 			// can apply the requested slice in memory instead.
@@ -2369,6 +2467,12 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 			return false;
 		}
 		else if ( !getDialect().getSubquerySupport().supports( OFFSET ) ) {
+			return false;
+		}
+		else if ( root && numbersFetchedRows() && !canNumberQueryRows( creationContext.getSessionFactory() ) ) {
+			// The derived table would limit the rows of the query, but without any way
+			// to number them, the rows which fetched collections add to one of them are
+			// distinct results, and so the caller paginates the query in memory
 			return false;
 		}
 		else if ( isPercentFetch( sqmQueryPart ) && !canRenderPercentFetchInSubquery() ) {

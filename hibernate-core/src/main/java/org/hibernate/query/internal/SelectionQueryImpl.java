@@ -1531,8 +1531,20 @@ public class SelectionQueryImpl<R>
 			// the bag, and the query is paginated in memory.
 			return false;
 		}
-		return hasAnyReachableFetchedPlural( roots, sessionFactory.getMappingMetamodel() )
-			|| fetchedByGraphOrProfile;
+		if ( !hasAnyReachableFetchedPlural( roots, sessionFactory.getMappingMetamodel() )
+				&& !fetchedByGraphOrProfile ) {
+			return false;
+		}
+		// Mirror the converter: without any way to number the rows of the query,
+		// the rows which fetched collections add to one of them are not merged,
+		// and so the query is paginated in memory
+		return canNumberQueryRows( sessionFactory )
+			|| !BaseSqmToSqlAstConverter.numbersFetchedRows(
+					getSqmStatement(),
+					getResultType(),
+					getQueryOptions().getTupleTransformer(),
+					sessionFactory.getMappingMetamodel()
+			);
 	}
 
 	private boolean hasCollectionFetchesViaGraphOrProfile(

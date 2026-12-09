@@ -573,7 +573,11 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 	private Map<Expression, ColumnReference> collectProjectedExpressions(
 			QuerySpec querySpec, Set<String> outerAliases, String primaryAlias) {
 		final Map<Expression, ColumnReference> projectedExpressions = new LinkedHashMap<>();
-		if ( profileCollectionFetches != null ) {
+		// When the rows are numbered, they are the rows of the query without its
+		// fetched collections, and so every value which does not depend on a fetched
+		// collection is computed in the derived table, over just those rows, which
+		// matters for an aggregate or window function
+		if ( numberQueryRows ) {
 			for ( var selection : querySpec.getSelectClause().getSqlSelections() ) {
 				final var expression = selection.getExpression();
 				if ( expression.getColumnReference() == null
