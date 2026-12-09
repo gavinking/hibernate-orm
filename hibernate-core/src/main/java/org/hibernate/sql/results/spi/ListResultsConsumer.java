@@ -173,7 +173,7 @@ public class ListResultsConsumer<R> implements ResultsConsumer<List<R>, R> {
 			final int rowIdentifierPosition = jdbcValues.getValuesMapping().getResultRowIdentifierPosition();
 			final int readRows = rowIdentifierPosition < 0
 					? readRows( rowProcessingState, rowReader, isEntityResultType, results )
-					: readResultRows( rowProcessingState, rowReader, isEntityResultType, results );
+					: readResultRows( rowProcessingState, rowReader, results );
 			if ( readRows > 1 ) {
 				jdbcValuesSourceProcessingState.registerSubselects();
 			}
@@ -255,9 +255,9 @@ public class ListResultsConsumer<R> implements ResultsConsumer<List<R>, R> {
 			case ASSERT -> rowReader.hasCollectionInitializers()
 					? readUnique( rowProcessingState, rowReader, results )
 					: readUniqueAssert( rowProcessingState, rowReader, results );
-			case ALLOW -> isEntityResultType
-					? readUnique( rowProcessingState, rowReader, results )
-					: read( rowProcessingState, rowReader, results );
+			// Each row of the query is a result, even when a join of the query repeats
+			// an entity, since a join works just as it does in SQL
+			case ALLOW -> read( rowProcessingState, rowReader, results );
 			// A tuple transformer is called once for each result, and so the rows
 			// of a fetched collection are merged before the result is transformed
 			case MERGE -> isEntityResultType
@@ -288,26 +288,16 @@ public class ListResultsConsumer<R> implements ResultsConsumer<List<R>, R> {
 	private int readResultRows(
 			@Nonnull RowProcessingState rowProcessingState,
 			@Nonnull RowReader<R> rowReader,
-			boolean isEntityResultType,
 			@Nonnull Results<R> results) {
-		// Each row of the query is a result, but a list of entities holds an entity
-		// just once, even when a join of the query repeats it, just as in readRows()
-		final boolean unique =
-				isEntityResultType && isAllowOrFilter()
-						&& rowProcessingState.getQueryOptions().getTupleTransformer() == null;
+		// Each row of the query is a result, even when a join of the query repeats
+		// an entity, and the rows which fetched collections add to it are merged
 		final var identifiers = new HashSet<>();
 		int readRows = 0;
 		while ( rowProcessingState.next() ) {
 			final boolean added;
 			if ( identifiers.add( rowProcessingState.getResultRowIdentifier() ) ) {
-				final var result = rowReader.readRow( rowProcessingState );
-				if ( unique ) {
-					added = results.addUnique( result );
-				}
-				else {
-					results.add( result );
-					added = true;
-				}
+				results.add( rowReader.readRow( rowProcessingState ) );
+				added = true;
 			}
 			else {
 				rowReader.readCollectionFetchRow( rowProcessingState );

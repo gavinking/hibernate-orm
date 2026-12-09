@@ -25,6 +25,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import static jakarta.persistence.FetchType.LAZY;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @DomainModel(annotatedClasses = { FetchProfileBagTupleTest.Parent.class, FetchProfileBagTupleTest.Child.class })
 @SessionFactory(useCollectingStatementInspector = true)
@@ -76,9 +77,22 @@ class FetchProfileBagTupleTest {
 
 	@ParameterizedTest
 	@ValueSource(strings = { "children", "tags" })
+	@Jira("https://hibernate.atlassian.net/browse/HHH-20178")
 	void testQueryDuplicatesDoNotMultiplyBagElements(String profile, SessionFactoryScope scope) {
 		createParentWithChildren( scope );
 		try {
+			if ( profile.equals( "tags" ) && !new FetchProfileCollectionQueryTest.SupportsRowNumbering()
+					.apply( scope.getSessionFactory().getJdbcServices().getDialect() ) ) {
+				// the rows of a bag of basic values cannot be told apart from
+				// the rows the fetch adds without numbering the rows of the query
+				scope.inTransaction( session -> {
+					session.enableFetchProfile( profile );
+					assertThatThrownBy( () -> session.createQuery(
+							"select p, p.id from Parent p join p.tags c", Object[].class ).getResultList() )
+							.hasStackTraceContaining( "rows of the query cannot be identified" );
+				} );
+				return;
+			}
 			for ( int execution = 0; execution < 2; execution++ ) {
 				final boolean cacheHit = execution > 0;
 				scope.inTransaction( session -> {

@@ -964,7 +964,12 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 		for ( var entry : absorption.entrySet() ) {
 			final var absorbedKey = entry.getKey();
 			final var absorbedColumn = entry.getValue();
-			final String exposedName = absorbedKey.qualifier() + "_" + absorbedKey.columnName();
+			// A formula is an expression, which is not usable as the name of a column
+			String exposedName = absorbedKey.qualifier() + "_"
+					+ ( absorbedColumn.formula ? "formula" : absorbedKey.columnName() );
+			while ( columnNames.contains( exposedName ) ) {
+				exposedName += "_";
+			}
 			// Expose the absorbed column under a stable derived-table column name and
 			// remember that name so outer ColumnReferences can be rewritten to it.
 			sqlSelections.add(
@@ -973,7 +978,7 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 							new ColumnReference(
 									absorbedKey.qualifier(),
 									absorbedKey.columnName(),
-									false,
+									absorbedColumn.formula,
 									absorbedColumn.readExpression,
 									absorbedColumn.jdbcMapping
 							),
@@ -1297,7 +1302,7 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 	private record MovedJoin(TableGroup parent, TableGroupJoin join) {
 	}
 
-	private static boolean sqlAstReferencesAnyAlias(
+	static boolean sqlAstReferencesAnyAlias(
 			SqlAstNode node,
 			Set<String> aliases,
 			String except) {
@@ -1318,7 +1323,7 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 		return walker.found;
 	}
 
-	private static void collectAliases(TableGroup group, Set<String> aliases) {
+	static void collectAliases(TableGroup group, Set<String> aliases) {
 		// Don't initialize a lazy table group unnecessarily for this rewrite
 		if ( !( group instanceof LazyTableGroup lazyTableGroup ) || lazyTableGroup.isInitialized() ) {
 			final var primary = group.getPrimaryTableReference();
@@ -1343,10 +1348,12 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 	private static class AbsorbedColumn {
 		final JdbcMapping jdbcMapping;
 		final String readExpression;
+		final boolean formula;
 		String exposedName;
-		private AbsorbedColumn(JdbcMapping jdbcMapping, String readExpression) {
+		private AbsorbedColumn(JdbcMapping jdbcMapping, String readExpression, boolean formula) {
 			this.jdbcMapping = jdbcMapping;
 			this.readExpression = readExpression;
+			this.formula = formula;
 		}
 	}
 
@@ -1370,7 +1377,11 @@ public class CollectionFetchPaginationQueryTransformer implements QueryTransform
 			if ( qualifier != null && !outerAliases.contains( qualifier ) ) {
 				absorption.computeIfAbsent(
 						new AbsorbedKey( qualifier, columnReference.getColumnExpression() ),
-						k -> new AbsorbedColumn( columnReference.getJdbcMapping(), columnReference.getReadExpression() )
+						k -> new AbsorbedColumn(
+								columnReference.getJdbcMapping(),
+								columnReference.getReadExpression(),
+								columnReference.isColumnExpressionFormula()
+						)
 				);
 			}
 		}

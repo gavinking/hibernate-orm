@@ -556,9 +556,10 @@ class FetchProfileCollectionQueryTest {
 					assertFetching( rows.get( 0 ).parent, "eager" );
 				}
 				else {
+					// a parent is a result for each of its children, since the join is not a fetch
 					var rows = query.getResultList();
 					assertThat( rows ).extracting( parent -> parent.id )
-							.containsExactly( duplicateRows ? new Integer[] { 1 } : new Integer[] { 1, 2 } );
+							.containsExactly( duplicateRows ? new Integer[] { 1, 1, 1 } : new Integer[] { 1, 2 } );
 					assertFetching( rows.get( 0 ), "eager" );
 				}
 			}

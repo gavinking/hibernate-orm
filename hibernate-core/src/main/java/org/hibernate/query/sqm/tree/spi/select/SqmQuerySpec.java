@@ -363,6 +363,50 @@ public class SqmQuerySpec<T> extends SqmQueryPart<T>
 		return false;
 	}
 
+	/**
+	 * The elements of the from clause which belong to the rows of this query, that
+	 * is, its roots, and every join but the joins which fetch a collection, and
+	 * whatever is joined to those. Their identifiers identify a row of the query.
+	 */
+	public @Nonnull List<SqmFrom<?, ?>> getFromElementsOfRows() {
+		final List<SqmJoin<?, ?>> joins = new ArrayList<>();
+		final List<SqmFrom<?, ?>> elements = new ArrayList<>( fromClause.getRoots() );
+		for ( var root : fromClause.getRoots() ) {
+			collectJoinsOfRows( root, joins, false );
+		}
+		elements.addAll( joins );
+		return elements;
+	}
+
+	/**
+	 * Does more than one root of this query have a fetched collection?
+	 */
+	public boolean fetchesCollectionsOfSeveralRoots() {
+		int count = 0;
+		for ( var root : fromClause.getRoots() ) {
+			if ( fetchesCollection( root ) && ++count > 1 ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean fetchesCollection(@Nonnull SqmFrom<?, ?> from) {
+		for ( var join : from.getSqmJoins() ) {
+			if ( join instanceof SqmAttributeJoin<?, ?> attributeJoin
+					&& attributeJoin.isFetched() && attributeJoin.getAttribute().isCollection()
+					|| fetchesCollection( join ) ) {
+				return true;
+			}
+		}
+		for ( var treat : from.getSqmTreats() ) {
+			if ( fetchesCollection( treat ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	private static boolean refersToCollectionElement(@Nonnull SqmVisitableNode node) {
 		final boolean[] selected = { false };
 		node.accept( new SqmPathVisitor( path -> {
