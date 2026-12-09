@@ -717,8 +717,7 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 	public static boolean numbersRowsInDerivedTable(
 			@Nonnull SqmSelectStatement<?> selectStatement,
 			@Nonnull SessionFactoryImplementor factory) {
-		return canNumberQueryRows( factory )
-			&& !selectStatement.getQueryPart().getFirstQuerySpec().fetchesCollectionsOfSeveralRoots();
+		return canNumberQueryRows( factory );
 	}
 
 	/**
@@ -2495,10 +2494,6 @@ public abstract class BaseSqmToSqlAstConverter<T extends Statement> extends Base
 			// (PostgreSQL/MySQL/etc. wrap the inner with row_number+count).
 			// Dialects with neither (HSQLDB) bail back to the in-memory
 			// fallback rather than emit unsupported SQL.
-			return false;
-		}
-		else if ( ( (SqmQuerySpec<?>) sqmQueryPart ).fetchesCollectionsOfSeveralRoots() ) {
-			// Only the collections of one root are fetched outside the derived table
 			return false;
 		}
 		else if ( ordersByPluralFetchBeforeOwner( (SqmQuerySpec<?>) sqmQueryPart ) ) {
