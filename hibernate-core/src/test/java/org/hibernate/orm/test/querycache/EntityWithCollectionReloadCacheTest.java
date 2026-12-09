@@ -62,7 +62,7 @@ public class EntityWithCollectionReloadCacheTest {
 						.getResultList();
 				// the rows which the fetch join adds are merged, leaving one result for each demand
 				final long demands = session.createQuery(
-								"select count(d) from Demand d where d.course.subject.name = :subject",
+								"select count(*) from Demand d where d.course.subject.name = :subject",
 								Long.class
 						)
 						.setParameter( "subject", subject )
