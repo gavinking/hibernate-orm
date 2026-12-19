@@ -5,7 +5,7 @@ import java.sql.SQLException;
 import static org.hibernate.jdbc.spi.JdbcExceptionHelper.extractErrorCode;
 
 import org.hibernate.dialect.identifier.spi.KeywordRegistration;
-
+import org.hibernate.dialect.sql.ast.spi.SingleRowTableSupport;
 import org.hibernate.dialect.temporaltype.spi.CurrentTimestampSelection;
 
 import org.hibernate.dialect.temporaltype.spi.TemporalOperationSupport;
@@ -122,6 +122,7 @@ import org.hibernate.type.BasicTypeRegistry;
 import org.hibernate.type.StandardBasicTypes;
 import org.hibernate.type.descriptor.java.JavaType;
 import org.hibernate.type.descriptor.java.PrimitiveByteArrayJavaType;
+import org.hibernate.type.descriptor.jdbc.ArrayJdbcType;
 import org.hibernate.type.descriptor.jdbc.JdbcType;
 import org.hibernate.type.descriptor.jdbc.TimestampUtcAsJdbcTimestampJdbcType;
 import org.hibernate.type.descriptor.jdbc.TinyIntAsSmallIntJdbcType;
@@ -227,7 +228,10 @@ public class SQLServerLegacyDialect extends AbstractTransactSQLDialect implement
 				Integer precision,
 				Integer scale,
 				Long length) {
-			switch ( jdbcType.getDdlTypeCode() ) {
+			final JdbcType elementJdbcType = jdbcType instanceof ArrayJdbcType arrayJdbcType
+				? arrayJdbcType.getElementJdbcType()
+				: jdbcType;
+			switch ( elementJdbcType.getDdlTypeCode() ) {
 				case BLOB:
 				case CLOB:
 				case NCLOB:
@@ -714,6 +718,13 @@ public class SQLServerLegacyDialect extends AbstractTransactSQLDialect implement
 	public PredicateSupport getPredicateSupport() {
 		return PredicateSupport.builder( super.getPredicateSupport() )
 				.capability( PredicateSupport.Capability.DISTINCT_FROM, getVersion().isSameOrAfter( 16 ) )
+				.build();
+	}
+
+	@Override
+	public SingleRowTableSupport getSingleRowTableSupport() {
+		return SingleRowTableSupport.builder( super.getSingleRowTableSupport() )
+				.needsColumnAlias( true )
 				.build();
 	}
 

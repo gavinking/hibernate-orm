@@ -7,7 +7,9 @@ import java.util.Locale;
 import java.util.Objects;
 
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import org.hibernate.AssertionFailure;
+import org.hibernate.Incubating;
 import org.hibernate.Internal;
 import org.hibernate.MappingException;
 import org.hibernate.boot.Metadata;
@@ -18,9 +20,13 @@ import org.hibernate.boot.spi.MetadataBuildingContext;
 import org.hibernate.dialect.Dialect;
 import org.hibernate.dialect.aggregate.internal.AggregateCastTypeSizingSupport;
 import org.hibernate.engine.jdbc.Size;
+import org.hibernate.engine.spi.SessionFactoryImplementor;
 import org.hibernate.loader.internal.AliasConstantsHelper;
 import org.hibernate.internal.util.QuotingHelper;
 import org.hibernate.metamodel.mapping.JdbcMapping;
+import org.hibernate.metamodel.mapping.transform.internal.SqlColumnTransformer;
+import org.hibernate.metamodel.mapping.transform.spi.ColumnValueTransformer;
+import org.hibernate.metamodel.mapping.transform.spi.ColumnValueTransformerFactory;
 import org.hibernate.sql.Template;
 import org.hibernate.tool.schema.extract.spi.ColumnTypeInformation;
 import org.hibernate.type.BasicType;
@@ -32,6 +38,8 @@ import org.hibernate.type.descriptor.jdbc.JdbcType;
 import org.hibernate.type.MappingContext;
 import org.hibernate.type.spi.TypeConfiguration;
 
+import static java.lang.Math.ceil;
+import static java.lang.Math.log;
 import static java.util.Collections.unmodifiableList;
 import static org.hibernate.internal.util.StringHelper.isEmpty;
 import static org.hibernate.internal.util.StringHelper.lastIndexOfLetter;
@@ -48,6 +56,8 @@ import static org.hibernate.type.descriptor.java.JavaTypeHelper.isTemporal;
 public sealed class Column
 		implements Selectable, Serializable, Cloneable, ColumnTypeInformation
 		permits AggregateColumn {
+
+	private static final double LOG_BASE2OF10 = log( 10 ) / log( 2 );
 
 	private Long length;
 	private Integer precision;
@@ -73,6 +83,8 @@ public sealed class Column
 	private String assignmentExpression;
 	private String customWrite;
 	private String customRead;
+	private ColumnValueTransformerFactory valueTransformerFactory;
+	private Column indexColumn;
 	private Size columnSize;
 	private String collation;
 	private java.util.List<CheckConstraint> checkConstraints = new ArrayList<>();
@@ -393,12 +405,12 @@ public sealed class Column
 	}
 
 	@Override
-	public String getTypeName() {
+	public @Nullable String getTypeName() {
 		return sqlTypeName;
 	}
 
 	@Override
-	public Boolean getNullable() {
+	public @Nonnull Boolean getNullable() {
 		return nullable;
 	}
 
@@ -440,11 +452,18 @@ public sealed class Column
 		if ( type instanceof ComponentType componentType ) {
 			type = getTypeForComponentValue( mappingContext, componentType, getTypeIndex() );
 		}
-		if ( type instanceof BasicType<?> basicType
-				&& isTemporal( basicType.getExpressibleJavaType() ) ) {
-			precisionToUse = getTemporalPrecision();
-			lengthToUse = null;
-			scaleToUse = null;
+		if ( type instanceof BasicType<?> basicType ) {
+			if ( isTemporal( basicType.getExpressibleJavaType() ) ) {
+				precisionToUse = getTemporalPrecision();
+				lengthToUse = null;
+				scaleToUse = null;
+			}
+			else if ( basicType.getJdbcType().isFloat() && precisionToUse != null ) {
+				// if the user explicitly specifies the precision, we need to convert it:
+				// convert from base 10 (as specified in @Column) to base 2 (as specified by SQL)
+				// using the magic of high school math: log_2(10^n) = n*log_2(10) = n*ln(10)/ln(2)
+				precisionToUse = (int) ceil( precisionToUse * LOG_BASE2OF10 );
+			}
 		}
 		if ( type == null ) {
 			throw new AssertionFailure( "no typing information available to determine column size" );
@@ -611,23 +630,13 @@ public sealed class Column
 	public String getTemplate(Dialect dialect, TypeConfiguration typeConfiguration) {
 		return safeInterning(
 				hasCustomRead()
-					// see note in renderTransformerReadFragment wrt access to SessionFactory
-					? Template.renderTransformerReadFragment( customRead, getQuotedName( dialect ) )
+					? Template.renderTransformerReadFragment( customRead, dialect, getQuotedName( dialect ) )
 					: Template.TEMPLATE + '.' + getQuotedName( dialect )
 		);
 	}
 
 	public boolean hasCustomRead() {
 		return customRead != null;
-	}
-
-	public String getReadExpr(Dialect dialect) {
-		return hasCustomRead() ? customRead : getQuotedName( dialect );
-	}
-
-	@Override
-	public String getWriteExpr() {
-		return customWrite != null && !customWrite.isEmpty() ? customWrite : "?";
 	}
 
 	@Override
@@ -731,6 +740,64 @@ public sealed class Column
 		return customRead;
 	}
 
+	/// The factory for the transformation applied when this column is read or written.
+	///
+	/// @since 8.1
+	@Override
+	@Incubating(since = "8.1")
+	public @Nullable ColumnValueTransformerFactory getValueTransformerFactory() {
+		if ( valueTransformerFactory == null && ( hasCustomRead() || customWrite != null ) ) {
+			return this::sqlTransformer;
+		}
+		return valueTransformerFactory;
+	}
+
+	private ColumnValueTransformer sqlTransformer(SessionFactoryImplementor factory) {
+		// A dialect may have already qualified the read expression with the table placeholder.
+		if ( hasCustomRead() && customRead.contains( Template.TEMPLATE ) ) {
+			return new SqlColumnTransformer( customRead, customWrite );
+		}
+		final var dialect = factory.getJdbcServices().getDialect();
+		return new SqlColumnTransformer(
+				getQuotedName( dialect ),
+				hasCustomRead() ? getTemplate( dialect, factory.getTypeConfiguration() ) : null,
+				getCustomWrite()
+		);
+	}
+
+	/// Supply a transformer shared by all session factories built from this mapping.
+	///
+	/// @see #setValueTransformerFactory
+	/// @since 8.1
+	@Incubating(since = "8.1")
+	public void setValueTransformer(@Nullable ColumnValueTransformer transformer) {
+		setValueTransformerFactory( transformer == null ? null : factory -> transformer );
+	}
+
+	/// Supply a factory that resolves the transformer for each session factory.
+	///
+	/// @see #setValueTransformer
+	/// @since 8.1
+	@Incubating(since = "8.1")
+	public void setValueTransformerFactory(@Nullable ColumnValueTransformerFactory valueTransformerFactory) {
+		this.valueTransformerFactory = valueTransformerFactory;
+	}
+
+	/// The column of the same table holding an
+	/// [index][ColumnValueTransformer.Equality] of the values of this column
+	///
+	/// @since 8.1
+	@Incubating(since = "8.1")
+	public @Nullable Column getIndexColumn() {
+		return indexColumn;
+	}
+
+	/// @since 8.1
+	@Incubating(since = "8.1")
+	public void setIndexColumn(Column indexColumn) {
+		this.indexColumn = indexColumn;
+	}
+
 	public void setResolvedCustomRead(String customRead) {
 		assert customRead == null || ! isEmpty( customRead.trim() );
 		this.customRead = safeInterning( customRead );
@@ -767,6 +834,7 @@ public sealed class Column
 		assignmentExpression = source.assignmentExpression;
 		customRead = source.customRead;
 		customWrite = source.customWrite;
+		valueTransformerFactory = source.valueTransformerFactory;
 		options = source.options;
 
 		if ( source.getSqlType() != null ) {
@@ -807,6 +875,7 @@ public sealed class Column
 		copy.assignmentExpression = assignmentExpression;
 		copy.customRead = customRead;
 		copy.customWrite = customWrite;
+		copy.valueTransformerFactory = valueTransformerFactory;
 //		copy.specializedTypeDeclaration = specializedTypeDeclaration;
 		copy.columnSize = columnSize;
 		copy.options = options;

@@ -27,7 +27,6 @@ import org.hibernate.query.sqm.spi.SqmParameterMappingModelResolutionAccess;
 import org.hibernate.query.sqm.tree.spi.delete.SqmDeleteStatement;
 import org.hibernate.query.sqm.tree.spi.expression.SqmParameter;
 import org.hibernate.sql.ast.spi.query.delete.DeleteStatement;
-import org.hibernate.sql.ast.spi.query.expression.ColumnReference;
 import org.hibernate.sql.ast.spi.query.expression.Expression;
 import org.hibernate.sql.ast.spi.query.expression.JdbcParameter;
 import org.hibernate.sql.ast.spi.query.expression.SqlTuple;
@@ -38,9 +37,6 @@ import org.hibernate.sql.ast.spi.query.predicate.InSubQueryPredicate;
 import org.hibernate.sql.ast.spi.query.predicate.PredicateCollector;
 import org.hibernate.sql.ast.spi.query.select.QuerySpec;
 import org.hibernate.sql.ast.spi.query.update.UpdateStatement;
-import org.hibernate.sql.exec.internal.JdbcParameterBindingImpl;
-import org.hibernate.sql.exec.internal.JdbcParameterBindingsImpl;
-import org.hibernate.sql.exec.internal.SqlTypedMappingJdbcParameter;
 import org.hibernate.sql.exec.spi.JdbcOperationQueryMutation;
 import org.hibernate.sql.exec.spi.JdbcParameterBindings;
 import org.hibernate.sql.exec.spi.JdbcParametersList;
@@ -50,13 +46,14 @@ import org.jboss.logging.Logger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import java.util.function.Function;
 
 import static java.util.Collections.singletonList;
 import static org.hibernate.query.sqm.internal.SqmJdbcExecutionContextAdapter.omittingLockingAndPaging;
+import static org.hibernate.query.sqm.mutation.internal.MatchingIdSelectionHelper.matchingIdColumn;
 import static org.hibernate.query.sqm.mutation.internal.temptable.ExecuteWithTemporaryTableHelper.createIdTableSelectQuerySpec;
 import static org.hibernate.query.sqm.mutation.internal.temptable.ExecuteWithTemporaryTableHelper.createMatchingIdsIntoIdTableInsert;
+import static org.hibernate.query.sqm.mutation.internal.temptable.ExecuteWithTemporaryTableHelper.createSessionUidParameter;
 import static org.hibernate.query.sqm.mutation.internal.temptable.ExecuteWithTemporaryTableHelper.performAfterTemporaryTableUseActions;
 import static org.hibernate.query.sqm.mutation.internal.temptable.ExecuteWithTemporaryTableHelper.performBeforeTemporaryTableUseActions;
 import static org.hibernate.query.sqm.mutation.internal.temptable.ExecuteWithTemporaryTableHelper.saveIntoTemporaryTable;
@@ -98,11 +95,7 @@ public class TableBasedSoftDeleteHandler
 
 		this.sessionUidAccess = sessionUidAccess;
 
-		final var sessionUidColumn = idTable.getSessionUidColumn();
-		this.sessionUidParameter =
-				sessionUidColumn == null
-						? null
-						: new SqlTypedMappingJdbcParameter( sessionUidColumn );
+		this.sessionUidParameter = createSessionUidParameter( idTable, sessionUidAccess );
 
 		final var converter = new MultiTableSqmMutationConverter(
 				getEntityDescriptor(),
@@ -122,10 +115,6 @@ public class TableBasedSoftDeleteHandler
 
 		final var rootEntityDescriptor = targetEntityDescriptor.getRootEntityDescriptor();
 
-		// determine if we need to use a sub-query for matching ids -
-		//		1. if the target is not the root we will
-		//		2. if the supplied predicate (if any) refers to columns from a table
-		//			other than the identifier table we will
 		final var executionContext = omittingLockingAndPaging( context );
 
 		final var deletingTableGroup = converter.getMutatingTableGroup();
@@ -154,13 +143,7 @@ public class TableBasedSoftDeleteHandler
 		);
 
 		converter.pruneTableGroupJoins();
-		final var walker =
-				new ColumnReferenceCheckingSqlAstWalker(
-						rootTableReference.getIdentificationVariable() );
 		final var predicate = predicateCollector.getPredicate();
-		if ( predicate != null ) {
-			predicate.accept( walker );
-		}
 
 		this.domainParameterXref = domainParameterXref;
 		this.jdbcParamsXref = SqmUtil.generateJdbcParamsXref( domainParameterXref, converter );
@@ -178,16 +161,16 @@ public class TableBasedSoftDeleteHandler
 				},
 				context.getSession()
 		);
-		if ( sessionUidParameter != null ) {
-			jdbcParameterBindings.addBinding( sessionUidParameter,
-					new JdbcParameterBindingImpl( idTable.getSessionUidColumn().getJdbcMapping(),
-							UUID.fromString( sessionUidAccess.apply( context.getSession() ) ) ) );
-		}
 
+		// A join can restrict the matching rows even if the predicate only refers to the root.
 		final boolean needsSubQuery =
-				!walker.isAllColumnReferencesFromIdentificationVariable()
+				deletingTableGroup.hasRealJoins()
 						|| targetEntityDescriptor != rootEntityDescriptor
-						|| targetEntityDescriptor.getEntityPersister() instanceof UnionSubclassEntityPersister;
+						|| targetEntityDescriptor.getEntityPersister() instanceof UnionSubclassEntityPersister
+						|| !ColumnReferenceCheckingSqlAstWalker.canUseDirectRestriction(
+								rootTableReference,
+								predicate
+						);
 		if ( needsSubQuery ) {
 			if ( getSessionFactory().getJdbcServices().getDialect().getSubquerySupport()
 					.supports( MUTATION_TARGET_REFERENCE ) ) {
@@ -198,7 +181,6 @@ public class TableBasedSoftDeleteHandler
 						rootTableReference,
 						predicateCollector,
 						jdbcParameterBindings,
-						converter,
 						executionContext
 				);
 			}
@@ -268,7 +250,7 @@ public class TableBasedSoftDeleteHandler
 		final var keyDetails = entityDescriptor.getSoftDeleteTableDetails().getKeyDetails();
 		final List<Expression> idExpressions = new ArrayList<>( keyDetails.getColumnCount() );
 		keyDetails.forEachKeyColumn( (position, column) ->
-				idExpressions.add( new ColumnReference( targetTableReference, column ) ) );
+				idExpressions.add( matchingIdColumn( targetTableReference, column ) ) );
 		return idExpressions.size() == 1
 				? idExpressions.get( 0 )
 				: new SqlTuple( idExpressions,
@@ -281,20 +263,14 @@ public class TableBasedSoftDeleteHandler
 			NamedTableReference rootTableReference,
 			PredicateCollector predicateCollector,
 			JdbcParameterBindings jdbcParameterBindings,
-			MultiTableSqmMutationConverter converter,
 			SqmJdbcExecutionContextAdapter executionContext) {
 		// Build the matching-ids subquery (shared across all UPDATE statements)
 		final var matchingIdSubQuery = new QuerySpec( false, 1 );
 		matchingIdSubQuery.getFromClause().addRoot( deletingTableGroup );
 
 		final var keyDetails = targetEntityDescriptor.getIdentifierTableDetails().getKeyDetails();
-		keyDetails.forEachKeyColumn( (position, column) -> {
-			final var columnReference =
-					converter.getSqlExpressionResolver()
-							.resolveSqlExpression( rootTableReference, column );
-			matchingIdSubQuery.getSelectClause()
-					.addSqlSelection( new SqlSelectionImpl( position, columnReference ) );
-		} );
+		keyDetails.forEachKeyColumn( (position, column) -> matchingIdSubQuery.getSelectClause()
+				.addSqlSelection( new SqlSelectionImpl( position, matchingIdColumn( rootTableReference, column ) ) ) );
 		matchingIdSubQuery.applyPredicate( predicateCollector.getPredicate() );
 
 		// Create one UPDATE per concrete soft-delete table
@@ -308,13 +284,7 @@ public class TableBasedSoftDeleteHandler
 					false
 			);
 
-			final List<Expression> idExpressions = new ArrayList<>( keyDetails.getColumnCount() );
-			keyDetails.forEachKeyColumn( (position, column) ->
-					idExpressions.add( new ColumnReference( targetTable, column ) ) );
-			final var idExpression =
-					idExpressions.size() == 1
-							? idExpressions.get( 0 )
-							: new SqlTuple( idExpressions, entityDescriptor.getIdentifierMapping() );
+			final var idExpression = createIdExpression( entityDescriptor, targetTable );
 
 			final var softDeleteAssignment =
 					entityDescriptor.getSoftDeleteMapping()
@@ -353,7 +323,7 @@ public class TableBasedSoftDeleteHandler
 
 	@Override
 	public JdbcParameterBindings createJdbcParameterBindings(DomainQueryExecutionContext context) {
-		final var jdbcParameterBindings = SqmUtil.createJdbcParameterBindings(
+		return SqmUtil.createJdbcParameterBindings(
 				context.getQueryParameterBindings(),
 				domainParameterXref,
 				jdbcParamsXref,
@@ -366,12 +336,6 @@ public class TableBasedSoftDeleteHandler
 				},
 				context.getSession()
 		);
-		if ( sessionUidParameter != null ) {
-			jdbcParameterBindings.addBinding( sessionUidParameter,
-					new JdbcParameterBindingImpl( idTable.getSessionUidColumn().getJdbcMapping(),
-							UUID.fromString( sessionUidAccess.apply( context.getSession() ) ) ) );
-		}
-		return jdbcParameterBindings;
 	}
 
 	@Override
@@ -424,16 +388,13 @@ public class TableBasedSoftDeleteHandler
 						jdbcParameterBindings,
 						executionContext
 				);
-				final var sessionUidBindings = new JdbcParameterBindingsImpl( 1 );
-				if ( sessionUidParameter != null ) {
-					sessionUidBindings.addBinding( sessionUidParameter,
-							new JdbcParameterBindingImpl( sessionUidParameter.getExpressionType().getSingleJdbcMapping(),
-									UUID.fromString( sessionUidAccess.apply( executionContext.getSession() ) ) ) );
+				if ( rows == 0 ) {
+					return 0;
 				}
 				for ( var softDelete : softDeletes ) {
 					jdbcMutationExecutor.execute(
 							softDelete,
-							sessionUidBindings,
+							JdbcParameterBindings.NO_BINDINGS,
 							sql -> executionContext.getSession().getJdbcCoordinator()
 									.getStatementPreparer().prepareStatement( sql ),
 							(integer, preparedStatement) -> {},

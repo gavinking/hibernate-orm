@@ -1,22 +1,23 @@
 package org.hibernate.sql.ast.spi.model.builder;
 
+import java.util.List;
 import java.util.function.Consumer;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import jakarta.annotation.Nullable;
 import org.hibernate.engine.jdbc.mutation.ParameterUsage;
-import org.hibernate.metamodel.mapping.EmbeddableMappingType;
 import org.hibernate.metamodel.mapping.SelectableMapping;
-import org.hibernate.sql.ast.spi.query.expression.ColumnReference;
+import org.hibernate.metamodel.mapping.transform.spi.OpaqueColumnValueTransformer;
 import org.hibernate.sql.ast.spi.model.ColumnValueBinding;
 import org.hibernate.sql.ast.spi.model.ColumnValueParameter;
 import org.hibernate.sql.ast.spi.model.ColumnValueParameterList;
-import org.hibernate.sql.ast.spi.model.ColumnWriteFragment;
 import org.hibernate.sql.ast.spi.model.MutatingTableReference;
 import org.hibernate.sql.ast.spi.model.TenantIdColumnValueBinding;
+import org.hibernate.sql.ast.spi.query.expression.ColumnReference;
+import org.hibernate.sql.ast.spi.query.expression.DefaultExpression;
+import org.hibernate.sql.ast.spi.query.expression.Expression;
+import org.hibernate.sql.ast.spi.query.expression.ParameterizedSqlExpression;
+import org.hibernate.sql.ast.spi.query.expression.SelfRenderingSqlFragmentExpression;
 import org.hibernate.type.descriptor.jdbc.AggregateJdbcType;
-import org.hibernate.type.descriptor.jdbc.JdbcType;
 
 /**
  * Builder for {@link ColumnValueBinding} instances
@@ -25,21 +26,21 @@ import org.hibernate.type.descriptor.jdbc.JdbcType;
  */
 public final class ColumnValueBindingBuilder {
 
-	/**
-	 * rexgex used to split the write-expressions into chunks of (1) quoted strings and (2) everything else.
-	 */
-	private static final String SPLIT_REGEX = "[^\\s\"']+|\"([^\"]*)\"|'([^']*)'";
-	private static final Pattern SPLIT_PATTERN = Pattern.compile( SPLIT_REGEX );
-
 	private ColumnValueBindingBuilder() {
 	}
 
 	public static TenantIdColumnValueBinding createTenantRestriction(
 			SelectableMapping selectableMapping,
 			MutatingTableReference mutatingTableReference,
-			Consumer<Object> parameterConsumer) {
+			Consumer<? super ColumnValueParameter> parameterConsumer
+	) {
 		return new TenantIdColumnValueBinding( createValueBinding(
-				"?", selectableMapping, mutatingTableReference, ParameterUsage.TENANT, parameterConsumer ) );
+				"?",
+				selectableMapping,
+				mutatingTableReference,
+				ParameterUsage.TENANT,
+				parameterConsumer
+		) );
 	}
 
 	public static ColumnValueBinding createValueBinding(
@@ -47,89 +48,78 @@ public final class ColumnValueBindingBuilder {
 			SelectableMapping selectableMapping,
 			MutatingTableReference mutatingTableReference,
 			ParameterUsage parameterUsage,
-			Consumer<Object> parameterConsumer) {
-		final ColumnReference columnReference = new ColumnReference( mutatingTableReference, selectableMapping );
-		final ColumnWriteFragment columnWriteFragment = buildWriteFragment(
-				writeExpression,
-				selectableMapping,
-				mutatingTableReference,
-				columnReference,
-				parameterUsage,
-				parameterConsumer
-		);
-		return new ColumnValueBinding( columnReference, columnWriteFragment ) ;
-	}
-
-	public static ColumnWriteFragment buildWriteFragment(
-			@Nullable String writeExpression,
-			SelectableMapping selectableMapping,
-			MutatingTableReference mutatingTableReference,
-			ColumnReference columnReference,
-			ParameterUsage parameterUsage,
-			Consumer<Object> parameterConsumer) {
-		if ( writeExpression == null ) {
-			return null;
+			Consumer<? super ColumnValueParameter> parameterConsumer
+	) {
+		final var column = new ColumnReference( mutatingTableReference, selectableMapping );
+		if ( writeExpression == null || "null".equalsIgnoreCase( writeExpression ) ) {
+			return ColumnValueBinding.nullValue( column, selectableMapping );
+		}
+		final var jdbcMapping = selectableMapping.getJdbcMapping();
+		if ( "default".equalsIgnoreCase( writeExpression ) ) {
+			return new ColumnValueBinding( column, selectableMapping, new DefaultExpression( jdbcMapping ) );
+		}
+		final boolean plainParameter = "?".equals( writeExpression );
+		if ( !plainParameter && ParameterizedSqlExpression.indexOfParameter( writeExpression, 0 ) < 0 ) {
+			return new ColumnValueBinding(
+					column,
+					selectableMapping,
+					new SelfRenderingSqlFragmentExpression( writeExpression, jdbcMapping )
+			);
 		}
 
-		if ( writeExpression.equals( "?" )
-				|| ( writeExpression.contains( "?" ) && !writeExpression.contains( "'" ) ) ) {
-			return buildParameterizedWriteFragment( writeExpression, selectableMapping, mutatingTableReference, columnReference, parameterUsage, parameterConsumer );
-		}
-
-		if ( !writeExpression.contains( "?" ) ) {
-			return new ColumnWriteFragment( writeExpression, selectableMapping );
-		}
-
-		if ( containsParameter( writeExpression ) ) {
-			return buildParameterizedWriteFragment( writeExpression, selectableMapping, mutatingTableReference, columnReference, parameterUsage, parameterConsumer );
-		}
-
-		return new ColumnWriteFragment( writeExpression, selectableMapping );
-	}
-
-	private static ColumnWriteFragment buildParameterizedWriteFragment(
-			String writeExpression,
-			SelectableMapping selectableMapping,
-			MutatingTableReference mutatingTableReference,
-			ColumnReference columnReference,
-			ParameterUsage parameterUsage,
-			Consumer<Object> parameterConsumer) {
-		final JdbcType jdbcType = selectableMapping.getJdbcMapping().getJdbcType();
-		final EmbeddableMappingType aggregateMappingType =
-				jdbcType instanceof AggregateJdbcType aggregateJdbcType
-						? aggregateJdbcType.getEmbeddableMappingType()
-						: null;
-		if ( aggregateMappingType != null && !aggregateMappingType.shouldBindAggregateMapping() ) {
-			final ColumnValueParameterList parameters = new ColumnValueParameterList(
+		final var jdbcType = jdbcMapping.getJdbcType();
+		final var aggregate = jdbcType instanceof AggregateJdbcType aggregateJdbcType
+				? aggregateJdbcType.getEmbeddableMappingType()
+				: null;
+		final List<ColumnValueParameter> parameters;
+		if ( aggregate != null && !aggregate.shouldBindAggregateMapping() ) {
+			final var components = new ColumnValueParameterList(
 					mutatingTableReference,
 					parameterUsage,
-					aggregateMappingType.getJdbcTypeCount()
+					aggregate.getJdbcTypeCount()
 			);
-			aggregateMappingType.forEachSelectable( parameters );
-			parameterConsumer.accept( parameters );
-
-			return new ColumnWriteFragment( writeExpression, parameters, selectableMapping );
+			aggregate.forEachSelectable( components );
+			parameters = components;
 		}
 		else {
-			final ColumnValueParameter parameter = new ColumnValueParameter( columnReference, parameterUsage );
-			parameterConsumer.accept( parameter );
-			return new ColumnWriteFragment( writeExpression, parameter, selectableMapping );
+			parameters = List.of( new ColumnValueParameter( column, parameterUsage, selectableMapping ) );
 		}
+		parameters.forEach( parameterConsumer );
+
+		final Expression value;
+		if ( !plainParameter ) {
+			value = new ParameterizedSqlExpression( writeExpression, parameters, jdbcMapping );
+		}
+		else if ( aggregate != null ) {
+			value = aggregate.createAggregateWriteExpression( parameters );
+		}
+		else {
+			value = parameters.get( 0 );
+		}
+		final var binding = new ColumnValueBinding( column, selectableMapping, value, parameters );
+		return plainParameter && parameterUsage == ParameterUsage.SET ? binding.forAssignment() : binding;
 	}
 
-	private static boolean containsParameter(String writeExpression) {
-		final Matcher matcher = SPLIT_PATTERN.matcher( writeExpression );
-		while ( matcher.find() ) {
-			final String group = matcher.group();
-			if ( group.startsWith( "'" ) && group.endsWith( "'" ) ) {
-				continue;
-			}
-
-			if ( group.contains( "?" ) ) {
-				return true;
+	/// All additional bindings share the parameter of the value being written.
+	public static void addAdditionalBindings(
+			ColumnValueBinding binding,
+			MutatingTableReference mutatingTableReference,
+			Consumer<ColumnValueBinding> consumer
+	) {
+		if ( binding.getColumnReference().getValueTransformer() instanceof OpaqueColumnValueTransformer transformer ) {
+			final var parameters = binding.getParameters();
+			if ( parameters.size() == 1 && parameters.get( 0 ).getUsage() == ParameterUsage.SET ) {
+				for ( var additional : transformer.getAdditionalWrites() ) {
+					final var mapping = additional.getColumn();
+					consumer.accept( new ColumnValueBinding(
+							new ColumnReference( mutatingTableReference, mapping ),
+							mapping,
+							additional.write( parameters.get( 0 ) ),
+							parameters,
+							binding.isAttributeInsertable()
+					) );
+				}
 			}
 		}
-
-		return false;
 	}
 }

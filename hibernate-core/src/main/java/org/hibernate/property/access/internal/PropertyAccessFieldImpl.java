@@ -36,6 +36,7 @@ public class PropertyAccessFieldImpl implements PropertyAccess {
 				propertyAccessorService
 						.hibernateAccessorFactory().valueReader( field ),
 				valueWriterOrNull( propertyAccessorService.hibernateAccessorFactory(), field ),
+				containerJavaType,
 				propertyName
 		);
 	}
@@ -53,6 +54,11 @@ public class PropertyAccessFieldImpl implements PropertyAccess {
 	@Override
 	public Setter getSetter() {
 		return setter;
+	}
+
+	@Override
+	public boolean canSetUninitializedCollection() {
+		return true;
 	}
 
 	@Override

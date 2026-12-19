@@ -8,10 +8,8 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.BiConsumer;
-import java.util.function.Consumer;
 import java.util.function.Function;
 
-import org.hibernate.boot.Metadata;
 import org.hibernate.boot.model.naming.Identifier;
 import org.hibernate.boot.model.relational.Exportable;
 import org.hibernate.boot.model.relational.QualifiedNameParser;
@@ -24,14 +22,10 @@ import org.hibernate.dialect.temptable.spi.TemporaryTableKind;
 import org.hibernate.engine.jdbc.Size;
 import org.hibernate.generator.Generator;
 import org.hibernate.generator.OnExecutionGenerator;
-import org.hibernate.mapping.Collection;
 import org.hibernate.mapping.Column;
-import org.hibernate.mapping.Component;
 import org.hibernate.mapping.Contributable;
-import org.hibernate.mapping.KeyValue;
 import org.hibernate.mapping.PersistentClass;
 import org.hibernate.mapping.Property;
-import org.hibernate.mapping.Selectable;
 import org.hibernate.mapping.SingleTableSubclass;
 import org.hibernate.mapping.Table;
 import org.hibernate.mapping.Value;
@@ -186,41 +180,9 @@ public class TemporaryTable implements TemporaryTableDescriptor, Exportable, Con
 								)
 						);
 					}
-
-					visitPluralAttributes( persistentClass.getPropertyClosure(), collection -> {
-						if ( collection.getCollectionTable() != null && collection.getReferencedPropertyName() != null ) {
-							final KeyValue collectionKey = collection.getKey();
-							for ( Selectable selectable : collectionKey.getSelectables() ) {
-								if ( selectable instanceof Column column ) {
-									columns.add(
-											new TemporaryTableColumn(
-													temporaryTable,
-													column.getText( dialect ),
-													column.getType(),
-													column.getSqlType( metadata ),
-													column.getColumnSize( dialect, metadata ),
-													column.isNullable()
-											)
-									);
-								}
-							}
-						}
-					} );
 					return columns;
 				}
 		);
-	}
-
-	private static void visitPluralAttributes(List<Property> properties, Consumer<Collection> consumer) {
-		for ( Property property : properties ) {
-			final Value value = property.getValue();
-			if ( value instanceof Collection collection ) {
-				consumer.accept( collection );
-			}
-			else if ( value instanceof Component component ) {
-				visitPluralAttributes( component.getProperties(), consumer );
-			}
-		}
 	}
 
 	public static TemporaryTable createEntityTable(
@@ -282,7 +244,7 @@ public class TemporaryTable implements TemporaryTableDescriptor, Exportable, Con
 							&& generator.generatedOnExecution());
 					}
 					forEachTemporaryTableColumn(
-							metadata,
+							runtimeModelCreationContext,
 							temporaryTable,
 							persistentClass.getIdentifier(),
 							(table, temporaryTableColumn) -> {
@@ -295,7 +257,9 @@ public class TemporaryTable implements TemporaryTableDescriptor, Exportable, Con
 										temporaryTableColumn.getSize(),
 										// We have to set the identity column after the root table insert
 										identityColumn || isExternallyGenerated,
-										!identityColumn && !isExternallyGenerated
+										!identityColumn && !isExternallyGenerated,
+										temporaryTableColumn.getSqlTypeCode(),
+										temporaryTableColumn.getValueTransformer()
 								) );
 							}
 					);
@@ -303,7 +267,7 @@ public class TemporaryTable implements TemporaryTableDescriptor, Exportable, Con
 					final Value discriminator = persistentClass.getDiscriminator();
 					if ( discriminator != null && !discriminator.getSelectables().get( 0 ).isFormula() ) {
 						forEachTemporaryTableColumn(
-								metadata,
+								runtimeModelCreationContext,
 								temporaryTable,
 								discriminator,
 								(table, temporaryTableColumn) -> {
@@ -315,7 +279,10 @@ public class TemporaryTable implements TemporaryTableDescriptor, Exportable, Con
 													temporaryTableColumn.getSqlTypeDefinition(),
 													temporaryTableColumn.getSize(),
 													// We have to set the identity column after the root table insert
-													discriminator.isNullable()
+													discriminator.isNullable(),
+													false,
+													temporaryTableColumn.getSqlTypeCode(),
+													temporaryTableColumn.getValueTransformer()
 											)
 									);
 								}
@@ -327,7 +294,7 @@ public class TemporaryTable implements TemporaryTableDescriptor, Exportable, Con
 					for ( Property property : persistentClass.getPropertyClosure() ) {
 						if ( !property.isSynthetic() ) {
 							forEachTemporaryTableColumn(
-									metadata,
+									runtimeModelCreationContext,
 									temporaryTable,
 									property.getValue(),
 									(table, temporaryTableColumn) ->
@@ -367,7 +334,10 @@ public class TemporaryTable implements TemporaryTableDescriptor, Exportable, Con
 										temporaryTableColumn.getJdbcMapping(),
 										temporaryTableColumn.getSqlTypeDefinition(),
 										temporaryTableColumn.getSize(),
-										temporaryTableColumn.isNullable()
+										temporaryTableColumn.isNullable(),
+										false,
+										temporaryTableColumn.getSqlTypeCode(),
+										temporaryTableColumn.getValueTransformer()
 								) );
 							}
 						}
@@ -438,12 +408,15 @@ public class TemporaryTable implements TemporaryTableDescriptor, Exportable, Con
 	}
 
 	private static void forEachTemporaryTableColumn(
-			Metadata metadata,
+			RuntimeModelCreationContext creationContext,
 			TemporaryTable temporaryTable,
 			Value value,
-			BiConsumer<Table, TemporaryTableColumn> consumer) {
-		final Dialect dialect = metadata.getDatabase().getDialect();
-		SqmMutationStrategyHelper.forEachSelectableMapping( "", value, (attributePath, selectable) ->
+			BiConsumer<Table, TemporaryTableColumn> consumer
+	) {
+		final var metadata = creationContext.getMetadata();
+		final var dialect = metadata.getDatabase().getDialect();
+		SqmMutationStrategyHelper.forEachSelectableMapping( "", value, (attributePath, selectable) -> {
+			final var transformer = selectable.getValueTransformer( creationContext.getSessionFactory() );
 			consumer.accept(
 					selectable.getValue().getTable(),
 					new TemporaryTableColumn(
@@ -453,10 +426,16 @@ public class TemporaryTable implements TemporaryTableDescriptor, Exportable, Con
 							selectable.getSqlType( metadata ),
 							selectable.getColumnSize( dialect, metadata ),
 							// Treat regular temporary table columns as nullable for simplicity
-							true
+							true,
+							false,
+							// A transformed column stores values of its own SQL type
+							transformer == null
+									? selectable.getType().getJdbcType().getDdlTypeCode()
+									: selectable.getSqlTypeCode( metadata ),
+							transformer
 					)
-			)
-		);
+			);
+		} );
 	}
 
 	public List<TemporaryTableColumn> findTemporaryTableColumns(EntityPersister entityDescriptor, ModelPart modelPart) {

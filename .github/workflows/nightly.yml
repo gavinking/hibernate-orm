@@ -1,20 +1,95 @@
+# See MAINTAINERS.md for details about all available CI jobs.
+#
+# Nightly CI: runs additional environments that are too expensive for every push/PR,
+# plus a reproducible build check for the selected branch.
+# Uses the same reusable workflow as ci.yml for the build + test pattern.
+
 name: Nightly
+run-name: Nightly (${{ github.ref_name }})
 
 on:
-  schedule:
-    - cron: '25 3 * * *'
   workflow_dispatch:
 
 permissions: { }
 
 jobs:
-  reproducible-build-check:
-    strategy:
-      fail-fast: false
-      matrix:
-        branch: [ 'main', '8.0', '7.4', '7.2', '7.1', '6.6' ]
-    uses: hibernate/.github/.github/workflows/reproducible-build-check.yml@main
-    with:
-      branch: ${{ matrix.branch }}
+  classification-validation:
+    uses: ./.github/workflows/classification-validation.yml
     permissions:
       contents: read
+
+  reproducible-build-check:
+    uses: hibernate/.github/.github/workflows/reproducible-build-check.yml@main
+    with:
+      branch: ${{ github.ref_name }}
+    permissions:
+      contents: read
+
+  build:
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
+    with:
+      run-formatting-checks: false
+      # --- Databases ---
+      # Minimum supported versions: test with the oldest database versions
+      # still in the support matrix.
+      # Unfortunately there is no DB2 11.1 image, but 11.5 should mostly
+      # have feature parity.
+      # Unfortunately there is no SQL Server 2008 image, so we have to
+      # test with 2017.
+      #
+      # --- Temporal preservation ---
+      # The "Temporal preservation" entries run every hibernate-core test with
+      # hibernate.type.temporal_preservation enabled (-PtemporalPreservation),
+      # on each database for which that setting is supported, using the same
+      # database versions as ci.yml. Only hibernate-core reads that property,
+      # so only its tests run. ci.yml runs the same on h2 for every push/PR.
+      #
+      # --- JDKs ---
+      # We enable preview features when testing newer builds of OpenJDK:
+      # even if we don't use these features, just enabling them can cause
+      # side effects and it's useful to test that.
+      # --illegal-final-field-mutation=deny: check we don't try to mutate
+      # final fields anywhere in tests, because that'll be forbidden eventually.
+      # JDKs that aren't supported by Hibernate ORM out-of-the box yet
+      # require the use of -Dnet.bytebuddy.experimental=true.
+      # Make sure to remove that argument as soon as possible
+      # -- generally that requires upgrading bytebuddy after the JDK goes GA.
+      # Omit runner-property so nightly jobs use free GitHub-hosted runners.
+      # Longer runtimes are acceptable for nightlies and avoid RunsOn charges.
+      matrix-json: >-
+        [
+          { "name": "mysql 8.4", "rdbms": "mysql_8_4" },
+          { "name": "mariadb 10.6", "rdbms": "mariadb_10_6" },
+          { "name": "postgis 15", "rdbms": "postgis_15" },
+          { "name": "edb 15", "rdbms": "edb_15" },
+          { "name": "db2 11.5", "rdbms": "db2_11_5",
+            "timeout": 180,
+            "gradle-args": "-Ptest.threads=1" },
+          { "name": "mssql 2017", "rdbms": "mssql_2017" },
+          { "name": "informix", "rdbms": "informix",
+            "gradle-args": "-Ptest.threads=1" },
+          { "name": "Temporal preservation - hsqldb", "rdbms": "hsqldb",
+            "ci-task": ":hibernate-core:test", "gradle-args": "-PtemporalPreservation" },
+          { "name": "Temporal preservation - postgresql", "rdbms": "postgresql",
+            "ci-task": ":hibernate-core:test", "gradle-args": "-PtemporalPreservation" },
+          { "name": "Temporal preservation - oracle", "rdbms": "oracle", "timeout": 180,
+            "ci-task": ":hibernate-core:test", "gradle-args": "-PtemporalPreservation" },
+          { "name": "Temporal preservation - mysql", "rdbms": "mysql",
+            "ci-task": ":hibernate-core:test", "gradle-args": "-PtemporalPreservation" },
+          { "name": "Temporal preservation - mariadb", "rdbms": "mariadb",
+            "ci-task": ":hibernate-core:test", "gradle-args": "-PtemporalPreservation" },
+          { "name": "Temporal preservation - mssql", "rdbms": "mssql",
+            "ci-task": ":hibernate-core:test", "gradle-args": "-PtemporalPreservation" },
+          { "name": "Temporal preservation - db2", "rdbms": "db2", "timeout": 180,
+            "ci-task": ":hibernate-core:test", "gradle-args": "-PtemporalPreservation" },
+          { "name": "JDK", "java-test-version": "21" },
+          { "name": "JDK", "java-test-version": "27",
+            "java-launcher-args": "--enable-preview --illegal-final-field-mutation=deny" },
+          { "name": "JDK", "java-test-version": "28",
+            "java-test-from": "jdk.java.net",
+            "java-launcher-args": "--enable-preview --illegal-final-field-mutation=deny -Dnet.bytebuddy.experimental=true",
+            "gradle-args": "-PskipJacoco=true" }
+        ]
+    secrets: inherit

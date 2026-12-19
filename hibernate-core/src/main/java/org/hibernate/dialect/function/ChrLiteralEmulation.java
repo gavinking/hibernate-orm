@@ -46,7 +46,7 @@ public class ChrLiteralEmulation extends AbstractSqmSelfRenderingFunctionDescrip
 															Locale.ROOT,
 															"Emulation of function chr() supports only integer literals, but %s argument given",
 															arg.getClass().getName()
-													)
+													), (String) null
 											);
 										}
 									}
@@ -69,9 +69,7 @@ public class ChrLiteralEmulation extends AbstractSqmSelfRenderingFunctionDescrip
 			SqlAstTranslator<?> walker) {
 		@SuppressWarnings("unchecked")
 		final var literal = (QueryLiteral<Number>) arguments.get( 0 );
-		sqlAppender.appendSql( '\'' );
-		sqlAppender.appendSql( (char) literal.getLiteralValue().intValue() );
-		sqlAppender.appendSql( '\'' );
+		sqlAppender.appendLiteral( String.valueOf( (char) literal.getLiteralValue().intValue() ) );
 	}
 
 }

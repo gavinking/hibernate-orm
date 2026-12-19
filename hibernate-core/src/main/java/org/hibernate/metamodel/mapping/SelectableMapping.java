@@ -5,6 +5,7 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.hibernate.Incubating;
 import org.hibernate.annotations.ColumnTransformer;
+import org.hibernate.metamodel.mapping.transform.spi.ColumnValueTransformer;
 
 /**
  * Mapping of a selectable (column/formula)
@@ -34,24 +35,15 @@ public interface SelectableMapping extends SqlTypedMapping {
 	}
 
 	/**
-	 * The selection's read expression accounting for formula treatment as well
-	 * as {@link ColumnTransformer#read()}
-	 */
-	@Nullable String getCustomReadExpression();
-
-	/**
-	 * The selection's write expression accounting {@link ColumnTransformer#write()}
+	 * The transformation applied whenever the column is read or written.
+	 * For a {@link ColumnTransformer}, this incorporates its
+	 * {@link ColumnTransformer#read() read} and {@link ColumnTransformer#write() write} expressions.
 	 *
-	 * @apiNote Always null for formula mappings
+	 * @since 8.1
 	 */
-	@Nullable String getCustomWriteExpression();
-
-	@Nullable
-	default String getWriteExpression() {
-		final String customWriteExpression = getCustomWriteExpression();
-		return customWriteExpression != null
-				? customWriteExpression
-				: "?";
+	@Incubating(since = "8.1")
+	default @Nullable ColumnValueTransformer getValueTransformer() {
+		return null;
 	}
 
 	/**

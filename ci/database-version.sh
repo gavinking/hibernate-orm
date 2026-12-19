@@ -6,8 +6,7 @@ source "$DIR/db-params.sh"
 
 ###############################################################################
 # Detect container cli (Docker/Podman)
-# Docker has priority to make CI builds more stable/predictable
-# (Jenkins is currently better configured to deal with Docker)
+# Docker has priority for historical reasons.
 ###############################################################################
 if command -v docker > /dev/null; then
   CONTAINER_CLI=$(command -v docker)
@@ -28,5 +27,7 @@ else
 fi
 
 if [ "$containerName" != '' ]; then
-  $CONTAINER_CLI inspect --format='{{index .RepoDigests 0}}' $($CONTAINER_CLI inspect --format='{{.Config.Image}}' $containerName)
+  image=$($CONTAINER_CLI inspect --format='{{.Config.Image}}' "$containerName")
+  # Locally built images have no RepoDigests, so fall back to the image reference
+  $CONTAINER_CLI inspect --format='{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}'"$image"'{{end}}' "$image"
 fi

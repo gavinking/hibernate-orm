@@ -240,7 +240,7 @@ public class SqlAstTranslatorSurfaceTests {
 		assertPrivateMethod( "renderRootTableGroup", TableGroup.class, List.class );
 		assertPrivateMethod( "renderDmlTargetTableGroup", TableGroup.class );
 		assertPrivateMethod( "hasNestedTableGroupsToRender", List.class );
-		assertPrivateMethod( "determineRootTableGroupLockMode", TableGroup.class );
+		assertFinalMethod( "determineRootTableGroupLockMode", TableGroup.class );
 		assertFinalMethod( "needsLocking", QuerySpec.class );
 
 		final TableGroup tableGroup = mock( TableGroup.class );
@@ -296,12 +296,12 @@ public class SqlAstTranslatorSurfaceTests {
 				TransactSQLLockingSupport.SYBASE_ASE,
 				PessimisticLockKind.UPDATE,
 				Timeouts.SKIP_LOCKED
-		) ).isEqualTo( " holdlock readpast" );
+		) ).isEqualTo( " readpast" );
 		assertThat( renderTableLockHint(
 				TransactSQLLockingSupport.SYBASE_LEGACY,
 				PessimisticLockKind.UPDATE,
 				Timeouts.SKIP_LOCKED
-		) ).isEqualTo( " holdlock readpast" );
+		) ).isEqualTo( " holdlock" );
 		assertThat( renderTableLockHint(
 				TransactSQLLockingSupport.SYBASE,
 				PessimisticLockKind.SHARE,
@@ -768,15 +768,16 @@ public class SqlAstTranslatorSurfaceTests {
 	void selectStatementLifecycleIsRestoredWhenRenderingFails() {
 		final TestingTranslator translator = createTranslator();
 		final SelectStatement statement = (SelectStatement) translator.getSqlAst();
-		translator.failWhileRenderingSelectWithPriorMode();
+		translator.failWhileRenderingSelect();
 
 		assertThatExceptionOfType( IllegalStateException.class )
-				.isThrownBy( () -> translator.visitSelectStatement( statement ) );
+				.isThrownBy( () -> translator.visitSelectStatementWithPriorMode(
+						statement, SqlAstNodeRenderingMode.INLINE_ALL_PARAMETERS ) );
 
 		assertThat( translator.selectStatementStackDepth() ).isEqualTo( 2 );
 		assertThat( translator.selectRenderingMode() ).isEqualTo( SqlAstNodeRenderingMode.DEFAULT );
 		assertThat( translator.statementStackDepth() ).isOne();
-		assertThat( translator.restoredRenderingMode() ).isEqualTo( SqlAstNodeRenderingMode.INLINE_ALL_PARAMETERS );
+		assertThat( translator.renderingModeAfterSelect() ).isEqualTo( SqlAstNodeRenderingMode.INLINE_ALL_PARAMETERS );
 	}
 
 	@Test
@@ -792,8 +793,6 @@ public class SqlAstTranslatorSurfaceTests {
 		translator.renderQueryGroupBody( queryGroup );
 
 		assertThat( translator.groupOrderByVisited() ).isFalse();
-		assertThat( translator.beforeQueryGroupCount() ).isOne();
-		assertThat( translator.afterQueryGroupCount() ).isOne();
 		assertThat( translator.queryPartStackDepth() ).isZero();
 	}
 
@@ -1026,7 +1025,7 @@ public class SqlAstTranslatorSurfaceTests {
 		when( request.fetchClauseType() ).thenReturn( FetchClauseType.ROWS_ONLY );
 
 		assertThat( support.determinePlan( request ) )
-				.isEqualTo( new PaginationRenderingPlan.OffsetFetch( true ) );
+				.isEqualTo( new PaginationRenderingPlan.OffsetFetch( true, true, true ) );
 
 		querySpec.getSelectClause().makeDistinct( true );
 		assertThat( support.determinePlan( request ) )
@@ -1074,7 +1073,7 @@ public class SqlAstTranslatorSurfaceTests {
 
 		final UpdateStatement updateStatement = new UpdateStatement(
 				targetTable,
-				List.of( mock( Assignment.class ) ),
+				List.of( assignment() ),
 				null
 		);
 		final TestingMutationTranslator updateTranslator = createMutationTranslator( updateStatement, support );
@@ -1315,7 +1314,7 @@ public class SqlAstTranslatorSurfaceTests {
 	@Test
 	void targetAliasedScalarPlanOwnsTheUpdateTargetAndRestoresAssignmentContext() {
 		final NamedTableReference targetTable = new NamedTableReference( "example_table", "t" );
-		final Assignment assignment = mock( Assignment.class );
+		final Assignment assignment = assignment();
 		final FromClause fromClause = new FromClause( 2 );
 		fromClause.addRoot( mock( TableGroup.class ) );
 		fromClause.addRoot( mock( TableGroup.class ) );
@@ -1511,6 +1510,14 @@ public class SqlAstTranslatorSurfaceTests {
 				sessionFactory,
 				new SelectStatement( new QuerySpec( true ) )
 		) );
+	}
+
+	/// An assignment to no columns, which the translator renders using
+	/// [TestingMutationTranslator#renderSetAssignment]
+	private static Assignment assignment() {
+		final Assignment assignment = mock( Assignment.class );
+		when( assignment.getAssignable() ).thenReturn( mock( Assignable.class ) );
+		return assignment;
 	}
 
 	private static TestingMutationTranslator createMutationTranslator(
@@ -1735,15 +1742,13 @@ public class SqlAstTranslatorSurfaceTests {
 	}
 
 	private static class TestingTranslator extends StandardSqlAstTranslator<JdbcSelect> {
-		private boolean supplyPriorRenderingMode;
+		private SqlAstNodeRenderingMode renderingModeAfterSelect;
 		private boolean failWhileRenderingSelect;
 		private boolean failWhileRenderingDerivedTable;
 		private int selectStatementStackDepth;
 		private SqlAstNodeRenderingMode selectRenderingMode;
 		private List<SortSpecification> omittedGroupSortSpecifications;
 		private boolean groupOrderByVisited;
-		private int beforeQueryGroupCount;
-		private int afterQueryGroupCount;
 		private boolean failWhileRenderingSelectClause;
 		private int selectClauseStackDepth;
 		private boolean failWhileRenderingPartitionItem;
@@ -1796,9 +1801,25 @@ public class SqlAstTranslatorSurfaceTests {
 			return primaryTableReferenceContext;
 		}
 
-		private void failWhileRenderingSelectWithPriorMode() {
-			supplyPriorRenderingMode = true;
+		private void failWhileRenderingSelect() {
 			failWhileRenderingSelect = true;
+		}
+
+		/// Visits the statement while the given parameter rendering mode is in
+		/// effect, recording the mode in effect once the visit has unwound.
+		private void visitSelectStatementWithPriorMode(SelectStatement statement, SqlAstNodeRenderingMode priorMode) {
+			withParameterRenderingMode( priorMode, () -> {
+				try {
+					visitSelectStatement( statement );
+				}
+				finally {
+					renderingModeAfterSelect = getParameterRenderingMode();
+				}
+			} );
+		}
+
+		private SqlAstNodeRenderingMode renderingModeAfterSelect() {
+			return renderingModeAfterSelect;
 		}
 
 		private void failWhileRenderingDerivedTable() {
@@ -1945,14 +1966,6 @@ public class SqlAstTranslatorSurfaceTests {
 
 		private boolean groupOrderByVisited() {
 			return groupOrderByVisited;
-		}
-
-		private int beforeQueryGroupCount() {
-			return beforeQueryGroupCount;
-		}
-
-		private int afterQueryGroupCount() {
-			return afterQueryGroupCount;
 		}
 
 		private int queryPartStackDepth() {
@@ -2109,15 +2122,6 @@ public class SqlAstTranslatorSurfaceTests {
 		}
 
 		@Override
-		protected SqlAstNodeRenderingMode getParameterRenderingMode() {
-			if ( supplyPriorRenderingMode ) {
-				supplyPriorRenderingMode = false;
-				return SqlAstNodeRenderingMode.INLINE_ALL_PARAMETERS;
-			}
-			return super.getParameterRenderingMode();
-		}
-
-		@Override
 		protected void renderSelectStatement(SelectStatement statement) {
 			if ( failWhileRenderingDerivedTable ) {
 				lateralDerivedTableWhileRendering = isRenderingLateralDerivedTable();
@@ -2166,7 +2170,7 @@ public class SqlAstTranslatorSurfaceTests {
 		}
 
 		@Override
-		protected void visitSortSpecification(
+		protected void renderSortSpecification(
 				Expression sortExpression,
 				SortDirection sortOrder,
 				Nulls nullPrecedence,
@@ -2175,21 +2179,11 @@ public class SqlAstTranslatorSurfaceTests {
 		}
 
 		@Override
-		protected void visitOrderBy(List<SortSpecification> sortSpecifications) {
+		protected void renderOrderBy(List<SortSpecification> sortSpecifications) {
 			if ( sortSpecifications == omittedGroupSortSpecifications ) {
 				groupOrderByVisited = true;
 			}
-			super.visitOrderBy( sortSpecifications );
-		}
-
-		@Override
-		protected void beforeQueryGroup(QueryGroup queryGroup, QueryPart currentQueryPart) {
-			beforeQueryGroupCount++;
-		}
-
-		@Override
-		protected void afterQueryGroup(QueryGroup queryGroup, QueryPart currentQueryPart) {
-			afterQueryGroupCount++;
+			super.renderOrderBy( sortSpecifications );
 		}
 	}
 }

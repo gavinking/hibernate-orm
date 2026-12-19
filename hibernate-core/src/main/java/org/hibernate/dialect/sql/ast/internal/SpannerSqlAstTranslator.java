@@ -23,7 +23,6 @@ import org.hibernate.sql.ast.spi.query.select.SqlSelection;
 import org.hibernate.sql.ast.spi.query.MutationStatement;
 import org.hibernate.sql.ast.spi.Statement;
 import org.hibernate.dialect.sql.ast.spi.SqlAstTranslationRequest;
-import org.hibernate.sql.ast.spi.query.expression.BinaryArithmeticExpression;
 import org.hibernate.sql.ast.spi.query.expression.CastTarget;
 import org.hibernate.sql.ast.spi.query.expression.ColumnReference;
 import org.hibernate.sql.ast.spi.query.expression.Expression;
@@ -32,6 +31,9 @@ import org.hibernate.sql.ast.spi.query.expression.SqlTuple;
 import org.hibernate.sql.ast.spi.query.expression.Summarization;
 import org.hibernate.sql.ast.spi.query.expression.UnparsedNumericLiteral;
 import org.hibernate.sql.ast.spi.query.from.NamedTableReference;
+import org.hibernate.sql.ast.spi.query.from.SqlAstJoinType;
+import org.hibernate.sql.ast.spi.query.from.TableGroup;
+import org.hibernate.sql.ast.spi.query.from.TableGroupJoin;
 import org.hibernate.sql.ast.spi.query.predicate.InArrayPredicate;
 import org.hibernate.sql.ast.spi.query.predicate.LikePredicate;
 import org.hibernate.sql.ast.spi.query.select.QuerySpec;
@@ -43,12 +45,12 @@ import org.hibernate.sql.ast.spi.query.select.SelectStatement;
 import org.hibernate.sql.exec.spi.JdbcOperation;
 import org.hibernate.sql.spi.mutation.MutationOperation;
 import org.hibernate.sql.ast.spi.model.ColumnValueBinding;
-import org.hibernate.sql.ast.spi.model.LogicalTableUpdate;
 import org.hibernate.sql.ast.spi.model.OptionalTableUpdate;
 import org.hibernate.sql.ast.spi.model.TableInsertStandard;
-import org.hibernate.sql.ast.spi.model.TableUpdateStandard;
 import org.hibernate.sql.spi.mutation.jdbc.DeleteOrUpsertOperation;
 import org.hibernate.sql.spi.mutation.jdbc.UpsertOperation;
+
+import static org.hibernate.sql.ast.spi.query.SqlAstTreeHelper.isNullLiteral;
 
 /**
  * A SQL AST translator for Spanner.
@@ -59,6 +61,30 @@ public class SpannerSqlAstTranslator<T extends JdbcOperation> extends AbstractSq
 
 	public SpannerSqlAstTranslator(SqlAstTranslationRequest<? extends Statement, T> request) {
 		super( request );
+	}
+
+	@Override
+	protected String renderFromClauseRoot(TableGroup root, String separator) {
+		if ( !separator.isEmpty() && root.isInitialized() && !root.isVirtual()
+				&& containsRightOrFullJoin( root.getTableGroupJoins() ) ) {
+			// Spanner requires parentheses around RIGHT/FULL JOIN after a comma.
+			appendSql( separator );
+			appendSql( OPEN_PARENTHESIS );
+			super.renderFromClauseRoot( root, NO_SEPARATOR );
+			appendSql( CLOSE_PARENTHESIS );
+			return COMMA_SEPARATOR;
+		}
+		return super.renderFromClauseRoot( root, separator );
+	}
+
+	private static boolean containsRightOrFullJoin(List<TableGroupJoin> joins) {
+		for ( var join : joins ) {
+			if ( join.getJoinType() == SqlAstJoinType.RIGHT || join.getJoinType() == SqlAstJoinType.FULL
+					|| containsRightOrFullJoin( join.getJoinedGroup().getTableGroupJoins() ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	@Override
@@ -89,16 +115,13 @@ public class SpannerSqlAstTranslator<T extends JdbcOperation> extends AbstractSq
 	}
 
 	private Expression castNullLiteral(Expression expression) {
-		// Numeric literals cannot be null, and parsing their value may overflow the inferred Java type.
-		if ( expression instanceof UnparsedNumericLiteral<?> ) {
-			return expression;
-		}
-		if ( expression instanceof Literal literal && literal.getLiteralValue() == null ) {
-			final var jdbcMapping = literal.getJdbcMapping();
+		if ( isNullLiteral( expression ) ) {
+			assert expression.getExpressionType() != null;
+			final var jdbcMapping = expression.getExpressionType().getSingleJdbcMapping();
 			return new SelfRenderingFunctionSqlAstExpression<>(
 					"cast",
 					castFunction(),
-					List.of( literal, new CastTarget( jdbcMapping ) ),
+					List.of( expression, new CastTarget( jdbcMapping ) ),
 					null,
 					jdbcMapping
 			);
@@ -147,7 +170,7 @@ public class SpannerSqlAstTranslator<T extends JdbcOperation> extends AbstractSq
 			}
 		}
 		else {
-			renderComparisonEmulateIntersect( lhs, operator, rhs );
+			renderComparisonStandard( lhs, operator, rhs );
 		}
 	}
 
@@ -193,111 +216,21 @@ public class SpannerSqlAstTranslator<T extends JdbcOperation> extends AbstractSq
 	}
 
 	@Override
-	protected void renderStandardTableUpdate(TableUpdateStandard tableUpdate) {
-		visitSpannerTableUpdate( tableUpdate );
-		if ( tableUpdate.getWhereFragment() != null ) {
-			appendSql( " and (" );
-			appendSql( tableUpdate.getWhereFragment() );
-			appendSql( ")" );
-		}
-	}
-
-	@Override
-	public void visitOptionalTableUpdate(OptionalTableUpdate tableUpdate) {
-		getClauseStack().push( Clause.UPDATE );
-		try {
-			visitSpannerTableUpdate( tableUpdate );
-		}
-		finally {
-			getClauseStack().pop();
-		}
-	}
-
-	/**
-	 * Spanner requires table aliasing in UPDATE statements to disambiguate table and column names
-	 * if they are identical (e.g., table 'Discount' and column 'discount').
-	 * This method overrides standard Hibernate rendering to inject generated aliases.
-	 */
-	private void visitSpannerTableUpdate(LogicalTableUpdate<? extends MutationOperation> tableUpdate) {
-		applySqlComment( tableUpdate.getMutationComment() );
-		final String stem = SqlAliasStemHelper.INSTANCE.generateStemFromEntityName( tableUpdate.getMutatingTable().getTableName() );
-		final String alias = stem + "1_0";
-
-		appendSql( "update " );
-		appendSql( tableUpdate.getMutatingTable().getTableName() );
-		appendSql( " " + alias );
-		registerAffectedTable( tableUpdate.getMutatingTable().getTableName() );
-
-		getClauseStack().push( Clause.SET );
-		try {
-			appendSql( " set" );
-			tableUpdate.forEachValueBinding( (columnPosition, columnValueBinding) -> {
-				if ( columnPosition == 0 ) {
-					appendSql( " " );
-				}
-				else {
-					appendSql( "," );
-				}
-				appendSql( alias + "." );
-				appendSql( columnValueBinding.getColumnReference().getColumnExpression() );
-				appendSql( "=" );
-				columnValueBinding.getValueExpression().accept( this );
-			} );
-		}
-		finally {
-			getClauseStack().pop();
-		}
-
-		getClauseStack().push( Clause.WHERE );
-		try {
-			appendSql( " where" );
-			tableUpdate.forEachKeyBinding( (position, columnValueBinding) -> {
-				if ( position == 0 ) {
-					appendSql( " " );
-				}
-				else {
-					appendSql( " and " );
-				}
-				appendSql( alias + "." );
-				appendSql( columnValueBinding.getColumnReference().getColumnExpression() );
-				appendSql( "=" );
-				columnValueBinding.getValueExpression().accept( this );
-			} );
-
-			if ( tableUpdate.getNumberOfOptimisticLockBindings() > 0 ) {
-				tableUpdate.forEachOptimisticLockBinding( (position, columnValueBinding) -> {
-					appendSql( " and " );
-					if ( renderTenantRestriction( columnValueBinding, alias ) ) {
-						return;
-					}
-					appendSql( alias + "." );
-					appendSql( columnValueBinding.getColumnReference().getColumnExpression() );
-					if ( columnValueBinding.getValueExpression() == null
-							|| columnValueBinding.getValueExpression().getFragment() == null ) {
-						appendSql( " is null" );
-					}
-					else {
-						appendSql( "=" );
-						columnValueBinding.getValueExpression().accept( this );
-					}
-				} );
-			}
-		}
-		finally {
-			getClauseStack().pop();
-		}
+	protected String getTableUpdateAlias(String tableName) {
+		// Spanner requires an alias to disambiguate a column with the same name as its table.
+		return SqlAliasStemHelper.INSTANCE.generateStemFromEntityName( tableName ) + "1_0";
 	}
 
 	@Override
 	protected void renderDmlTargetTableExpression(NamedTableReference tableReference) {
 		super.renderDmlTargetTableExpression( tableReference );
-		if ( getClauseStack().getCurrent() != Clause.INSERT ) {
+		if ( getCurrentClause() != Clause.INSERT ) {
 			renderTableReferenceIdentificationVariable( tableReference );
 		}
 	}
 
 	@Override
-	public void visitInArrayPredicate(InArrayPredicate inArrayPredicate) {
+	protected void renderInArrayPredicate(InArrayPredicate inArrayPredicate) {
 		inArrayPredicate.getTestExpression().accept( this );
 		appendSql( " in unnest(" );
 		inArrayPredicate.getArrayParameter().accept( this );
@@ -359,22 +292,7 @@ public class SpannerSqlAstTranslator<T extends JdbcOperation> extends AbstractSq
 	}
 
 	@Override
-	public void visitBinaryArithmeticExpression(BinaryArithmeticExpression arithmeticExpression) {
-		if ( isIntegerDivisionEmulationRequired( arithmeticExpression ) ) {
-			// Spanner uses functional syntax: DIV(numerator, denominator)
-			appendSql( "div(" );
-			visitArithmeticOperand( arithmeticExpression.getLeftHandOperand() );
-			appendSql( "," );
-			visitArithmeticOperand( arithmeticExpression.getRightHandOperand() );
-			appendSql( ")" );
-		}
-		else {
-			super.visitBinaryArithmeticExpression( arithmeticExpression );
-		}
-	}
-
-	@Override
-	protected void visitArithmeticOperand(Expression expression) {
+	protected void renderArithmeticOperand(Expression expression) {
 		// Spanner rejects untyped null literals as arithmetic operands.
 		castNullLiteral( expression ).accept( this );
 	}
@@ -385,7 +303,7 @@ public class SpannerSqlAstTranslator<T extends JdbcOperation> extends AbstractSq
 	}
 
 	@Override
-	public <N extends Number> void visitUnparsedNumericLiteral(UnparsedNumericLiteral<N> literal) {
+	protected <N extends Number> void renderUnparsedNumericLiteral(UnparsedNumericLiteral<N> literal) {
 		final Class<?> javaTypeClass = literal.getJdbcMapping().getJavaTypeDescriptor().getJavaTypeClass();
 		if ( BigDecimal.class.isAssignableFrom( javaTypeClass )
 			|| BigInteger.class.isAssignableFrom( javaTypeClass ) ) {
@@ -394,7 +312,7 @@ public class SpannerSqlAstTranslator<T extends JdbcOperation> extends AbstractSq
 			appendSql( "'" );
 		}
 		else {
-			super.visitUnparsedNumericLiteral( literal );
+			super.renderUnparsedNumericLiteral( literal );
 		}
 	}
 
@@ -402,7 +320,7 @@ public class SpannerSqlAstTranslator<T extends JdbcOperation> extends AbstractSq
 	protected String determineColumnReferenceQualifier(ColumnReference columnReference) {
 		// Cloud Spanner does not support target table aliases in INSERT statements,
 		// so we must qualify column references with the actual table name to avoid ambiguity.
-		if ( getClauseStack().findCurrentFirst( clause -> clause == Clause.CONFLICT ? Boolean.TRUE : null ) != null ) {
+		if ( isWithinClause( Clause.CONFLICT ) ) {
 			if ( !"excluded".equalsIgnoreCase( columnReference.getQualifier() ) ) {
 				final MutationStatement currentDmlStatement = getCurrentDmlStatement();
 				if ( currentDmlStatement != null && currentDmlStatement.getTargetTable() != null ) {
@@ -414,20 +332,15 @@ public class SpannerSqlAstTranslator<T extends JdbcOperation> extends AbstractSq
 	}
 
 	public MutationOperation createMergeOperation(OptionalTableUpdate optionalTableUpdate, boolean hasUpdatableBindings) {
-		renderInsertOrUpdate( optionalTableUpdate, hasUpdatableBindings );
-
-		final UpsertOperation upsertOperation = new UpsertOperation(
-				optionalTableUpdate.getMutatingTable().getTableMapping(),
-				optionalTableUpdate.getMutationTarget(),
-				getSql(),
-				hasUpdatableBindings ? new Expectation.RowCount() : new Expectation.OptionalRowCount(),
-				getParameterBinders()
-		);
-
-		return new DeleteOrUpsertOperation(
-				upsertOperation,
-				optionalTableUpdate
-		);
+		return DeleteOrUpsertOperation.create( optionalTableUpdate, () -> {
+			renderInsertOrUpdate( optionalTableUpdate, hasUpdatableBindings );
+			return new UpsertOperation(
+					optionalTableUpdate.getMutatingTable().getTableMapping(),
+					optionalTableUpdate.getMutationTarget(), getSql(),
+					hasUpdatableBindings ? new Expectation.RowCount() : new Expectation.OptionalRowCount(),
+					getParameterBinders()
+			);
+		} );
 	}
 
 	protected void renderInsertOrUpdate(OptionalTableUpdate optionalTableUpdate, boolean hasUpdatableBindings) {
@@ -459,7 +372,7 @@ public class SpannerSqlAstTranslator<T extends JdbcOperation> extends AbstractSq
 		separator = ' ';
 		for ( ColumnValueBinding keyBinding : keyBindings ) {
 			appendSql( separator );
-			keyBinding.getValueExpression().accept( this );
+			keyBinding.forAssignment().getValueExpression().accept( this );
 			separator = ',';
 		}
 

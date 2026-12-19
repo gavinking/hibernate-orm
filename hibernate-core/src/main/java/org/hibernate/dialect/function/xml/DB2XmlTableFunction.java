@@ -5,6 +5,7 @@ import org.hibernate.metamodel.mapping.JdbcMapping;
 import org.hibernate.metamodel.mapping.SelectableMapping;
 import org.hibernate.metamodel.mapping.SelectablePath;
 import org.hibernate.metamodel.mapping.internal.SelectableMappingImpl;
+import org.hibernate.metamodel.mapping.transform.internal.SqlColumnTransformer;
 import org.hibernate.sql.ast.spi.query.SetReturningFunctionType;
 import org.hibernate.query.sqm.sql.spi.SqmToSqlAstConverter;
 import org.hibernate.sql.Template;
@@ -33,7 +34,7 @@ public class DB2XmlTableFunction extends XmlTableFunction {
 		sqlAppender.appendSql( "xmltable(" );
 		// DB2 doesn't like parameters for the xpath expression
 		final String xpath = walker.getLiteralValue( arguments.xpath() );
-		sqlAppender.appendSingleQuoteEscapedString( "$d" + xpath );
+		sqlAppender.appendLiteral( "$d" + xpath );
 		sqlAppender.appendSql( " passing " );
 		if ( !arguments.isXmlType() ) {
 			sqlAppender.appendSql( "xmlparse(document " );
@@ -88,8 +89,10 @@ public class DB2XmlTableFunction extends XmlTableFunction {
 						"",
 						name,
 						new SelectablePath( name ),
-						"decode(" + Template.TEMPLATE + "." + name + ",'true'," + trueFragment + ",'false'," + falseFragment + ")",
-						null,
+						SqlColumnTransformer.forRead(
+								"decode(" + Template.TEMPLATE + "." + name
+									+ ",'true'," + trueFragment + ",'false'," + falseFragment + ")"
+						),
 						null,
 						null,
 						null,

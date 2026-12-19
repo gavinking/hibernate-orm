@@ -10,12 +10,12 @@ import java.util.function.IntFunction;
 
 import jakarta.annotation.Nullable;
 import org.hibernate.Hibernate;
-import org.hibernate.bytecode.enhance.spi.interceptor.EnhancementAsProxyLazinessInterceptor;
 import org.hibernate.cache.MutableCacheKeyBuilder;
 import org.hibernate.engine.FetchStyle;
 import org.hibernate.engine.FetchTiming;
 import org.hibernate.engine.internal.CacheHelper;
 import org.hibernate.engine.spi.SharedSessionContractImplementor;
+import org.hibernate.metamodel.mapping.transform.spi.ColumnValueTransformer;
 import org.hibernate.spi.IndexedConsumer;
 import org.hibernate.metamodel.mapping.AssociationKey;
 import org.hibernate.metamodel.mapping.BasicValuedModelPart;
@@ -54,8 +54,6 @@ import org.hibernate.sql.results.graph.basic.BasicResult;
 import org.hibernate.type.descriptor.java.JavaType;
 
 import static org.hibernate.internal.util.NullnessUtil.castNonNull;
-import static org.hibernate.engine.internal.ManagedTypeHelper.asPersistentAttributeInterceptable;
-import static org.hibernate.engine.internal.ManagedTypeHelper.isPersistentAttributeInterceptable;
 import static org.hibernate.proxy.HibernateProxy.extractLazyInitializer;
 
 
@@ -515,14 +513,13 @@ public class SimpleForeignKeyDescriptor implements ForeignKeyDescriptor, BasicVa
 					.getIdentifierIfNotUnsaved( targetObject, session );
 		}
 
-		if ( lazyInitializer == null && isPersistentAttributeInterceptable( targetObject ) ) {
-			if ( asPersistentAttributeInterceptable( targetObject ).$$_hibernate_getInterceptor()
-						instanceof EnhancementAsProxyLazinessInterceptor lazinessInterceptor
-					&& !lazinessInterceptor.isInitialized() ) {
-				Hibernate.initialize( targetObject );
-			}
+		if ( side.getNature() == Nature.TARGET ) {
+			Hibernate.initializeProperty( targetObject, modelPart.getPartName() );
 		}
-
+		else if ( !Hibernate.isInitialized( targetObject ) ) {
+			// The key-side accessor may follow an association to the named target property.
+			Hibernate.initialize( targetObject );
+		}
 		return castNonNull( ( (PropertyBasedMapping) modelPart )
 				.getPropertyAccess() ).getPropertyValueAccessor().get( targetObject );
 	}
@@ -667,13 +664,8 @@ public class SimpleForeignKeyDescriptor implements ForeignKeyDescriptor, BasicVa
 	}
 
 	@Override
-	public @Nullable String getCustomReadExpression() {
-		return keySide.getModelPart().getCustomReadExpression();
-	}
-
-	@Override
-	public @Nullable String getCustomWriteExpression() {
-		return keySide.getModelPart().getCustomWriteExpression();
+	public @Nullable ColumnValueTransformer getValueTransformer() {
+		return keySide.getModelPart().getValueTransformer();
 	}
 
 	@Override

@@ -11,12 +11,10 @@ import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Embeddable;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Transient;
 
 import org.hibernate.testing.orm.junit.DomainModel;
-import org.hibernate.testing.orm.junit.FailureExpected;
 import org.hibernate.testing.orm.junit.Jira;
 import org.hibernate.testing.orm.junit.SessionFactory;
 import org.hibernate.testing.orm.junit.SessionFactoryScope;
@@ -35,7 +33,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Jira( "https://hibernate.atlassian.net/browse/HHH-13537" )
 class JpaCompliantElementCollectionMixedAccessTest {
 	@Test
-	@FailureExpected( jiraKey = "HHH-13537", reason = "Embeddable collection incorrectly inherits identifier property access" )
 	void collectionElementsInheritFieldAccess(SessionFactoryScope scope) {
 		var metamodel = scope.getSessionFactory().getJpaMetamodel();
 		assertThat( metamodel.entity( Owner.class ).getId( Long.class ).getJavaMember() )
@@ -43,7 +40,7 @@ class JpaCompliantElementCollectionMixedAccessTest {
 		assertThat( metamodel.entity( Owner.class ).getAttribute( "details" ).getJavaMember() )
 				.isInstanceOf( Field.class );
 		assertThat( metamodel.entity( Owner.class ).getAttributes() ).extracting( attribute -> attribute.getName() )
-				.containsExactlyInAnyOrder( "id", "details" );
+				.containsExactlyInAnyOrder( "id", "name", "details" );
 		assertThat( metamodel.embeddable( Detail.class ).getAttribute( "description" ).getJavaMember() )
 				.isInstanceOf( Field.class );
 
@@ -67,12 +64,14 @@ class JpaCompliantElementCollectionMixedAccessTest {
 	public static class Owner {
 		@Transient
 		private Long id;
+		@Transient
+		private String name;
 
 		@ElementCollection
 		private Set<Detail> details = new HashSet<>();
 
 		@Id
-		@GeneratedValue( strategy = GenerationType.IDENTITY )
+		@GeneratedValue
 		@Access( AccessType.PROPERTY )
 		public Long getId() {
 			return id;
@@ -80,6 +79,15 @@ class JpaCompliantElementCollectionMixedAccessTest {
 
 		public void setId(Long id) {
 			this.id = id;
+		}
+
+		@Access( AccessType.PROPERTY )
+		public String getName() {
+			return name;
+		}
+
+		public void setName(String name) {
+			this.name = name;
 		}
 
 		public String getTest() {

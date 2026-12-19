@@ -24,6 +24,11 @@ import static org.hibernate.cache.spi.SecondLevelCacheLogger.L2CACHE_LOGGER;
  */
 public abstract class AbstractReadWriteAccess extends AbstractCachedDomainDataAccess {
 
+	/**
+	 * The key under which the lock on the whole region is stored.
+	 */
+	private static final RegionLockKey REGION_LOCK_KEY = new RegionLockKey();
+
 	private final UUID uuid = UUID.randomUUID();
 	private final AtomicLong nextLockId = new AtomicLong();
 	private final ReentrantReadWriteLock reentrantReadWriteLock = new ReentrantReadWriteLock();
@@ -77,7 +82,9 @@ public abstract class AbstractReadWriteAccess extends AbstractCachedDomainDataAc
 					return null;
 				}
 
-				if ( isReadable( session, item ) ) {
+				final long txTimestamp = session.getCacheTransactionSynchronization().getCachingTimestamp();
+				// the lock on the region only matters for an item which would be returned
+				if ( item.isReadable( txTimestamp ) && !isRegionLocked( session, txTimestamp ) ) {
 					if ( traceEnabled ) {
 						L2CACHE_LOGGER.cacheHit( getRegion().getName(), key );
 					}
@@ -93,10 +100,6 @@ public abstract class AbstractReadWriteAccess extends AbstractCachedDomainDataAc
 		finally {
 			readLock.unlock();
 		}
-	}
-
-	private static boolean isReadable(@Nonnull SharedSessionContractImplementor session, @Nonnull Lockable item) {
-		return item.isReadable( session.getCacheTransactionSynchronization().getCachingTimestamp() );
 	}
 
 	@Override
@@ -131,11 +134,25 @@ public abstract class AbstractReadWriteAccess extends AbstractCachedDomainDataAc
 			}
 			writeLock.lock();
 			final var item = (Lockable) getStorageAccess().getFromCache( key, session );
-			if ( isWritable( session, version, item ) ) {
-				if ( minimalPutOverride && version == null && item != null ) {
-					// we didn't have a version to check, so we don't know for
-					// sure whether the cached item is stale, but 'minimal puts'
-					// is enabled, so we just assume it's not stale
+			final long txTimestamp = session.getCacheTransactionSynchronization().getCachingTimestamp();
+			if ( isRegionLocked( session, txTimestamp ) ) {
+				if ( traceEnabled ) {
+					L2CACHE_LOGGER.cachePutFromLoadFailedNonWritable(
+							getRegion().getName(),
+							getAccessType(),
+							key,
+							value
+					);
+				}
+				return false;
+			}
+			if ( version == null && session.getCacheMode().isRefreshEnabled() ) {
+				return refreshUnversioned( session, key, value, item, txTimestamp );
+			}
+			if ( item == null || item.isWriteable( txTimestamp, version, getVersionComparator() ) ) {
+				// Minimal puts may skip a cached value, but a released soft lock
+				// must be replaced on the next eligible load.
+				if ( minimalPutOverride && version == null && item != null && item.getValue() != null ) {
 					if ( traceEnabled ) {
 						L2CACHE_LOGGER.cachePutFromLoadSkippedDueToMinimalPut(
 								getRegion().getName(),
@@ -146,13 +163,8 @@ public abstract class AbstractReadWriteAccess extends AbstractCachedDomainDataAc
 					return false;
 				}
 				else {
-					getStorageAccess().putIntoCache(
-							key,
-							new Item( value, version,
-									session.getCacheTransactionSynchronization()
-											.getCachingTimestamp() ),
-							session
-					);
+					final var entry = new Item( value, version, txTimestamp, writableAfter( item, version ) );
+					getStorageAccess().putIntoCache( key, entry, session );
 					return true;
 				}
 			}
@@ -173,13 +185,103 @@ public abstract class AbstractReadWriteAccess extends AbstractCachedDomainDataAc
 		}
 	}
 
-	private boolean isWritable(
+	private long writableAfter(@Nullable Lockable item, @Nullable Object version) {
+		if ( version == null ) {
+			// A later refresh must account for when we actually published this load.
+			return nextTimestamp();
+		}
+		// After deletion a new row may reuse the id and restart at version zero.
+		// Preserve the invalidation time across subsequent loads of the new row.
+		if ( item instanceof SoftLockImpl lock && lock.version == null ) {
+			return lock.unlockTimestamp;
+		}
+		return item instanceof Item cached ? cached.writableAfter : Long.MIN_VALUE;
+	}
+
+	private boolean refreshUnversioned(
 			@Nonnull SharedSessionContractImplementor session,
-			@Nullable Object version,
-			@Nullable Lockable item) {
-		return item == null
-			|| item.isWriteable( session.getCacheTransactionSynchronization().getCachingTimestamp(),
-									version, getVersionComparator() );
+			@Nonnull Object key,
+			@Nonnull Object value,
+			@Nullable Lockable item,
+			long txTimestamp
+	) {
+		if ( item instanceof Item cached ) {
+			// A transaction may refresh its own load. Otherwise the entry must
+			// have been published before this transaction started.
+			if ( cached.version != null
+					|| txTimestamp != cached.timestamp && txTimestamp <= cached.writableAfter ) {
+				return false;
+			}
+		}
+		else if ( item instanceof SoftLockImpl lock
+				&& lock.refreshTransaction != null && txTimestamp <= lock.timeout ) {
+			// The last refresh by the same transaction supersedes the earlier one.
+			// Between transactions we cannot order the two reads. Invalidate instead.
+			if ( lock.refreshTransaction != txTimestamp || lock.wasLockedConcurrently() ) {
+				invalidateConcurrentRefresh( session, key, lock );
+				return false;
+			}
+		}
+		else if ( item != null && !item.isWriteable( txTimestamp, null, getVersionComparator() ) ) {
+			return false;
+		}
+
+		if ( session.isTransactionInProgress() ) {
+			// The row might include this transaction's own uncommitted changes.
+			// Keep the value local until commit, even on a cache miss.
+			final var lock = new SoftLockImpl( nextTimestamp() + getTimeout(), uuid, nextLockId(), null );
+			lock.refreshTransaction = txTimestamp;
+			getStorageAccess().putIntoCache( key, lock, session );
+			session.getTransactionCompletionCallbacks()
+					.registerCallback( (success, completing) -> afterRefresh( completing, key, value, lock, success ) );
+		}
+		else {
+			getStorageAccess().putIntoCache( key, new Item( value, null, txTimestamp, nextTimestamp() ), session );
+		}
+		return true;
+	}
+
+	private void invalidateConcurrentRefresh(
+			SharedSessionContractImplementor session,
+			Object key,
+			SoftLockImpl lock
+	) {
+		// Share the lock until both transactions have completed.
+		lock.lock( nextTimestamp() + getTimeout(), uuid, nextLockId() );
+		if ( session.isTransactionInProgress() ) {
+			getStorageAccess().putIntoCache( key, lock, session );
+			session.getTransactionCompletionCallbacks()
+					.registerCallback( (success, completing) -> unlockItem( completing, key, lock ) );
+		}
+		else {
+			decrementLock( session, key, lock );
+		}
+	}
+
+	private void afterRefresh(
+			SharedSessionContractImplementor session,
+			Object key,
+			Object value,
+			SoftLockImpl lock,
+			boolean success
+	) {
+		writeLock.lock();
+		try {
+			final var item = getStorageAccess().getFromCache( key, session );
+			if ( item instanceof SoftLockImpl current && current.isUnlockable( lock ) ) {
+				if ( success && !current.wasLockedConcurrently() ) {
+					// Timestamp publication, since transactions can read in the
+					// opposite order to the one in which they started.
+					getStorageAccess().putIntoCache( key, new Item( value, null, nextTimestamp() ), session );
+				}
+				else {
+					decrementLock( session, key, current );
+				}
+			}
+		}
+		finally {
+			writeLock.unlock();
+		}
 	}
 
 	/**
@@ -270,22 +372,116 @@ public abstract class AbstractReadWriteAccess extends AbstractCachedDomainDataAc
 		getStorageAccess().putIntoCache( key, newLock, session );
 	}
 
+	/**
+	 * A soft lock is not cached data, so a key mapped to a soft lock,
+	 * for example after the entry was removed or invalidated, is not
+	 * reported.
+	 */
+	@Override
+	public boolean contains(@Nonnull Object key) {
+		return getStorageAccess().contains( key, item -> ( (Lockable) item ).getValue() != null );
+	}
+
 	@Override
 	public void remove(@Nonnull SharedSessionContractImplementor session, @Nonnull Object key) {
-		if ( getStorageAccess().getFromCache( key, session ) instanceof SoftLock ) {
-			if ( L2CACHE_LOGGER.isDebugEnabled() ) {
-				L2CACHE_LOGGER.debugf( "Skipping remove call in read-write access to maintain SoftLock: ", key );
+		writeLock.lock();
+		try {
+			final var item = getStorageAccess().getFromCache( key, session );
+			if ( item instanceof SoftLock ) {
+				// Keep the lock in place. A missing row has no version, so even
+				// a higher version might predate this invalidation.
+				if ( item instanceof SoftLockImpl lock
+						&& lock.version != null && session.getCacheMode().isRefreshEnabled() ) {
+					lock.version = null;
+					getStorageAccess().putIntoCache( key, lock, session );
+				}
+				else if ( L2CACHE_LOGGER.isDebugEnabled() ) {
+					L2CACHE_LOGGER.debugf( "Skipping remove call in read-write access to maintain SoftLock: ", key );
+				}
 			}
-			// don't do anything... we want the SoftLock to remain in place
+			else {
+				super.remove( session, key );
+			}
 		}
-		else {
-			super.remove( session, key );
+		finally {
+			writeLock.unlock();
 		}
 	}
 
 	@Override
 	public void removeAll(@Nonnull SharedSessionContractImplementor session) {
-		// A no-op
+		// A no-op, since the region is evicted when it is unlocked
+	}
+
+	/**
+	 * Lock the region until the bulk operation completes, just as an item is
+	 * locked until its update completes. The lock is stored in the region.
+	 */
+	@Override
+	@Nonnull
+	public SoftLock lockRegion(@Nonnull SharedSessionContractImplementor session) {
+		try {
+			writeLock.lock();
+			final long timestamp = nextTimestamp();
+			final long timeout = timestamp + getTimeout();
+			final var held = (SoftLockImpl) getStorageAccess().getFromCache( REGION_LOCK_KEY, session );
+			// a lock which expired without being released is not shared
+			final var lock =
+					held == null || held.timeout < timestamp
+							? new SoftLockImpl( timeout, uuid, nextLockId(), null )
+							: held.lock( timeout, uuid, nextLockId() );
+			getStorageAccess().putIntoCache( REGION_LOCK_KEY, lock, session );
+			return lock;
+		}
+		finally {
+			writeLock.unlock();
+		}
+	}
+
+	/**
+	 * Evict the region and release the lock. The released lock stays in the
+	 * region, so that a transaction which began before the bulk operation
+	 * completed stores nothing it loaded.
+	 */
+	@Override
+	public void unlockRegion(@Nullable SoftLock lock, @Nonnull SharedSessionContractImplementor session) {
+		try {
+			writeLock.lock();
+			final var held = (SoftLockImpl) getStorageAccess().getFromCache( REGION_LOCK_KEY, session );
+			evictAll();
+			final long timestamp = nextTimestamp();
+			if ( held == null ) {
+				// the lock was evicted, but the bulk operation is still recorded
+				final var released = new SoftLockImpl( timestamp, uuid, nextLockId(), null );
+				released.unlock( timestamp );
+				getStorageAccess().putIntoCache( REGION_LOCK_KEY, released, session );
+			}
+			else {
+				if ( held.isUnlockable( lock ) ) {
+					held.unlock( timestamp );
+				}
+				getStorageAccess().putIntoCache( REGION_LOCK_KEY, held, session );
+			}
+		}
+		finally {
+			writeLock.unlock();
+		}
+	}
+
+	/**
+	 * While the region is locked, nothing is read from it and nothing loaded is
+	 * stored in it. After it is unlocked, nothing loaded by a transaction which
+	 * began earlier is stored in it.
+	 */
+	private boolean isRegionLocked(@Nonnull SharedSessionContractImplementor session, long txTimestamp) {
+		final var lock = (Lockable) getStorageAccess().getFromCache( REGION_LOCK_KEY, session );
+		return lock != null && !lock.isWriteable( txTimestamp, null, null );
+	}
+
+	/**
+	 * Every other key in the region is generated by the {@code CacheKeysFactory}.
+	 */
+	private record RegionLockKey() implements Serializable {
 	}
 
 	/**
@@ -334,15 +530,23 @@ public abstract class AbstractReadWriteAccess extends AbstractCachedDomainDataAc
 		private static final long serialVersionUID = 1L;
 		private final Object value;
 		private final Object version;
+		// A load's transaction timestamp determines who can read the entry.
+		// Its publication or the last invalidation can be later and limits writes.
 		private final long timestamp;
+		private final long writableAfter;
 
 		/**
 		 * Creates an unlocked item wrapping the given value with a version and creation timestamp.
 		 */
 		Item(@Nonnull Object value, @Nullable Object version, long timestamp) {
+			this( value, version, timestamp, version == null ? timestamp : Long.MIN_VALUE );
+		}
+
+		private Item(@Nonnull Object value, @Nullable Object version, long timestamp, long writableAfter) {
 			this.value = value;
 			this.version = version;
 			this.timestamp = timestamp;
+			this.writableAfter = writableAfter;
 		}
 
 		@Override
@@ -363,7 +567,8 @@ public abstract class AbstractReadWriteAccess extends AbstractCachedDomainDataAc
 				L2CACHE_LOGGER.checkingReadWriteItemWriteability( timestamp, version, txTimestamp, newVersion );
 			}
 
-			return version != null && versionComparator.compare( version, newVersion ) < 0;
+			return version != null && txTimestamp > writableAfter
+				&& versionComparator.compare( version, newVersion ) < 0;
 		}
 
 		@Override
@@ -403,7 +608,8 @@ public abstract class AbstractReadWriteAccess extends AbstractCachedDomainDataAc
 
 		private final UUID sourceUuid;
 		private final long lockId;
-		private final Object version;
+		private Object version;
+		private Long refreshTransaction;
 
 		private long timeout;
 		private boolean concurrent;
@@ -514,6 +720,7 @@ public abstract class AbstractReadWriteAccess extends AbstractCachedDomainDataAc
 		 */
 		public void unlock(long timestamp) {
 			if ( --multiplicity == 0 ) {
+				refreshTransaction = null;
 				unlockTimestamp = timestamp;
 			}
 		}

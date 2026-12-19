@@ -32,6 +32,7 @@ import org.hibernate.sql.ast.spi.query.expression.NestedColumnReference;
 import org.hibernate.sql.ast.spi.query.expression.OrderedSetAggregateFunctionExpression;
 import org.hibernate.sql.ast.spi.query.expression.Over;
 import org.hibernate.sql.ast.spi.query.expression.Overflow;
+import org.hibernate.sql.ast.spi.query.expression.ParameterizedSqlExpression;
 import org.hibernate.sql.ast.spi.query.expression.QueryLiteral;
 import org.hibernate.sql.ast.spi.query.expression.SelfRenderingExpression;
 import org.hibernate.sql.ast.spi.query.expression.SqlSelectionExpression;
@@ -77,11 +78,11 @@ import org.hibernate.sql.ast.spi.query.select.SqlSelection;
 import org.hibernate.sql.ast.spi.query.select.SortSpecification;
 import org.hibernate.sql.ast.spi.query.update.Assignment;
 import org.hibernate.sql.ast.spi.query.update.UpdateStatement;
-import org.hibernate.sql.ast.spi.model.ColumnWriteFragment;
 import org.hibernate.sql.ast.spi.model.OptionalTableUpdate;
 import org.hibernate.sql.ast.spi.model.TableDeleteCustomSql;
 import org.hibernate.sql.ast.spi.model.TableDeleteStandard;
 import org.hibernate.sql.ast.spi.model.TableInsertCustomSql;
+import org.hibernate.sql.ast.spi.model.TableInsertSelect;
 import org.hibernate.sql.ast.spi.model.TableInsertStandard;
 import org.hibernate.sql.ast.spi.model.TableUpdateCustomSql;
 import org.hibernate.sql.ast.spi.model.TableUpdateStandard;
@@ -138,6 +139,11 @@ public class AbstractSqlAstWalker implements SqlAstWalker {
 				if ( windowFunctionExpression.getFilter() != null ) {
 					windowFunctionExpression.getFilter().accept( this );
 				}
+			}
+		}
+		else if ( expression instanceof ParameterizedSqlExpression template ) {
+			for ( var argument : template.arguments() ) {
+				argument.accept( this );
 			}
 		}
 		else if ( expression instanceof AliasedExpression aliasedExpression ) {
@@ -582,8 +588,13 @@ public class AbstractSqlAstWalker implements SqlAstWalker {
 
 		tableInsert.forEachValueBinding( (integer, columnValueBinding) -> {
 			columnValueBinding.getColumnReference().accept( this );
-			columnValueBinding.getValueExpression().accept( this );
+			if ( tableInsert.getSourceSelect() == null ) {
+				columnValueBinding.getValueExpression().accept( this );
+			}
 		} );
+		if ( tableInsert.getSourceSelect() != null ) {
+			tableInsert.getSourceSelect().accept( this );
+		}
 
 		tableInsert.forEachReturningColumn( (integer, columnReference) -> {
 			columnReference.accept( this );
@@ -593,6 +604,21 @@ public class AbstractSqlAstWalker implements SqlAstWalker {
 	@Override
 	public void visitCustomTableInsert(TableInsertCustomSql tableInsert) {
 		throw new UnsupportedOperationException();
+	}
+
+	@Override
+	public void visitTableInsertSelect(TableInsertSelect tableInsert) {
+		tableInsert.getMutatingTable().accept( this );
+
+		tableInsert.forEachValueBinding( (integer, columnValueBinding) -> {
+			columnValueBinding.getColumnReference().accept( this );
+			columnValueBinding.getValueExpression().accept( this );
+		} );
+
+		for ( var restriction : tableInsert.getKeyRestrictions() ) {
+			restriction.getColumnReference().accept( this );
+			restriction.getValueExpression().accept( this );
+		}
 	}
 
 	@Override
@@ -607,11 +633,6 @@ public class AbstractSqlAstWalker implements SqlAstWalker {
 
 	@Override
 	public void visitCustomTableUpdate(TableUpdateCustomSql tableUpdate) {
-		throw new UnsupportedOperationException();
-	}
-
-	@Override
-	public void visitColumnWriteFragment(ColumnWriteFragment columnWriteFragment) {
 		throw new UnsupportedOperationException();
 	}
 

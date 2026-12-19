@@ -83,11 +83,7 @@ public abstract class AbstractTableInsertBuilder
 		else {
 			valueBindingList.add( valueBinding );
 		}
-	}
-
-	@Override
-	public void addColumnAssignment(SelectableMapping columnMapping) {
-		addColumnAssignment( columnMapping, columnMapping.getWriteExpression() );
+		ColumnValueBindingBuilder.addAdditionalBindings( valueBinding, getMutatingTable(), this::addColumnAssignment );
 	}
 
 	@Override

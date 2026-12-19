@@ -8,6 +8,7 @@ import java.util.function.Function;
 
 import org.hibernate.DuplicateMappingException;
 import org.hibernate.HibernateException;
+import org.hibernate.Internal;
 import org.hibernate.MappingException;
 import org.hibernate.Remove;
 import org.hibernate.boot.query.internal.NamedProcedureCallDefinitionImpl;
@@ -31,6 +32,7 @@ import org.hibernate.boot.query.NamedNativeQueryDefinition;
 import org.hibernate.boot.query.NamedProcedureCallDefinition;
 import org.hibernate.boot.query.NamedResultSetMappingDescriptor;
 import org.hibernate.engine.spi.FilterDefinition;
+import org.hibernate.mapping.BasicValue;
 import org.hibernate.mapping.Collection;
 import org.hibernate.mapping.Column;
 import org.hibernate.mapping.Component;
@@ -352,6 +354,14 @@ public interface InFlightMetadataCollector extends MetadataImplementor {
 	@Remove
 	void registerValueMappingResolver(Function<MetadataBuildingContext,Boolean> resolver);
 
+	/**
+	 * Register a value which is stored using Java serialization.
+	 *
+	 * @see org.hibernate.cfg.MappingSettings#JAVA_SERIALIZATION
+	 */
+	@Internal
+	void registerSerializedValue(BasicValue value);
+
 	void addJavaTypeRegistration(Class<?> javaType, JavaType<?> jtd);
 	void addJdbcTypeRegistration(int typeCode, JdbcType jdbcType);
 
@@ -390,8 +400,6 @@ public interface InFlightMetadataCollector extends MetadataImplementor {
 	}
 
 	class DuplicateSecondaryTableException extends HibernateException {
-		private final Identifier tableName;
-
 		public DuplicateSecondaryTableException(Identifier tableName) {
 			super(
 					String.format(
@@ -400,7 +408,6 @@ public interface InFlightMetadataCollector extends MetadataImplementor {
 							tableName.render()
 					)
 			);
-			this.tableName = tableName;
 		}
 	}
 

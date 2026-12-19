@@ -1,5 +1,6 @@
 package org.hibernate.sql;
 
+import jakarta.annotation.Nonnull;
 import org.hibernate.dialect.lock.spi.Operation;
 
 import org.hibernate.dialect.lock.spi.TransactionConcurrency;
@@ -8,7 +9,10 @@ import org.hibernate.Internal;
 import org.hibernate.LockMode;
 import org.hibernate.LockOptions;
 import org.hibernate.dialect.Dialect;
+import org.hibernate.dialect.lock.PessimisticLockStyle;
 import org.hibernate.dialect.lock.internal.LockingSqlRewriterSupport;
+import org.hibernate.dialect.lock.spi.LockingClauseRequest;
+import org.hibernate.dialect.lock.spi.PessimisticLockKind;
 import org.hibernate.dialect.lock.spi.LockingSupport;
 import org.hibernate.dialect.lock.internal.TableLockHintRendererSupport;
 import org.hibernate.engine.jdbc.spi.JdbcServices;
@@ -122,7 +126,11 @@ public class SimpleSelect implements RestrictionRenderingContext {
 	 * @see #addRestriction(String, ComparisonRestriction.Operator, String)
 	 */
 	public SimpleSelect addRestriction(String columnName) {
-		restrictions.add( new ComparisonRestriction( columnName ) );
+		return addRestriction( new ComparisonRestriction( columnName ) );
+	}
+
+	public SimpleSelect addRestriction(@Nonnull Restriction restriction) {
+		restrictions.add( restriction );
 		return this;
 	}
 
@@ -148,6 +156,14 @@ public class SimpleSelect implements RestrictionRenderingContext {
 				addRestriction( columnNames[i] );
 			}
 		}
+		return this;
+	}
+
+	/**
+	 * Appends a restriction requiring the {@code columnName} to be null
+	 */
+	public @Nonnull SimpleSelect addColumnIsNullRestriction(@Nonnull String columnName) {
+		restrictions.add( new NullnessRestriction( columnName ) );
 		return this;
 	}
 
@@ -199,6 +215,16 @@ public class SimpleSelect implements RestrictionRenderingContext {
 		applyFromClause( buf );
 		applyWhereClause( buf );
 		applyOrderBy( buf );
+
+		// Table hints are already rendered by applyFromClause(). Some profiles
+		// additionally need a statement-level clause to retain those locks.
+		if ( lockOptions != null
+				&& dialect.getLockingSupport().getMetadata().getPessimisticLockStyle() == PessimisticLockStyle.TABLE_HINT
+				&& LockingSqlRewriterSupport.interpretLockKind( lockOptions ) != PessimisticLockKind.NONE ) {
+			buf.append( dialect.getLockingSupport().getLockingClauseRenderer().render( new LockingClauseRequest(
+					LockingSqlRewriterSupport.interpretLockKind( lockOptions ),
+					LockingSqlRewriterSupport.effectiveTimeout( lockOptions ), List.of() ) ) );
+		}
 
 		final String selectString = (lockOptions != null)
 				? LockingSqlRewriterSupport.rewrite(

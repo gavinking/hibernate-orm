@@ -29,7 +29,9 @@ import org.hibernate.cache.spi.entry.StructuredMapCacheEntry;
 import org.hibernate.cache.spi.entry.UnstructuredCacheEntry;
 import org.hibernate.collection.spi.CollectionSemantics;
 import org.hibernate.collection.spi.PersistentCollection;
+import org.hibernate.engine.spi.EntityKey;
 import org.hibernate.dialect.Dialect;
+import org.hibernate.engine.jdbc.mutation.JdbcValueBindings;
 import org.hibernate.engine.jdbc.mutation.ParameterUsage;
 import org.hibernate.engine.jdbc.mutation.internal.MutationQueryOptions;
 import org.hibernate.engine.jdbc.spi.SqlExceptionHelper;
@@ -45,6 +47,8 @@ import org.hibernate.loader.ast.internal.CollectionElementLoaderByIndex;
 import org.hibernate.loader.ast.internal.CollectionLoaderNamedQuery;
 import org.hibernate.loader.ast.internal.CollectionLoaderSingleKey;
 import org.hibernate.loader.ast.internal.CollectionLoaderSubSelectFetch;
+import org.hibernate.loader.ast.internal.CollectionLookupLoader;
+import org.hibernate.loader.ast.internal.CollectionLookupLoader.Operation;
 import org.hibernate.loader.ast.internal.LoaderSqlAstCreationState;
 import org.hibernate.loader.ast.spi.BatchLoaderFactory;
 import org.hibernate.loader.ast.spi.CollectionLoader;
@@ -61,6 +65,7 @@ import org.hibernate.metamodel.mapping.AttributeMapping;
 import org.hibernate.metamodel.mapping.CollectionPart;
 import org.hibernate.metamodel.mapping.EmbeddableValuedModelPart;
 import org.hibernate.metamodel.mapping.ManagedMappingType;
+import org.hibernate.metamodel.mapping.ModelPart;
 import org.hibernate.metamodel.mapping.PluralAttributeMapping;
 import org.hibernate.metamodel.mapping.internal.DiscriminatedAssociationAttributeMapping;
 import org.hibernate.metamodel.mapping.internal.EmbeddedCollectionPart;
@@ -103,7 +108,6 @@ import org.hibernate.sql.spi.mutation.MutationType;
 import org.hibernate.sql.spi.mutation.TableMapping.MutationDetails;
 import org.hibernate.sql.ast.spi.model.ColumnValueBinding;
 import org.hibernate.sql.ast.spi.model.ColumnValueParameterList;
-import org.hibernate.sql.ast.spi.model.ColumnWriteFragment;
 import org.hibernate.sql.ast.spi.model.MutatingTableReference;
 import org.hibernate.sql.ast.spi.model.RestrictedTableMutation;
 import org.hibernate.sql.ast.spi.model.TableDeleteStandard;
@@ -121,6 +125,7 @@ import org.hibernate.type.Type;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -128,9 +133,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.StringTokenizer;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
-import java.util.function.UnaryOperator;
 
+import static java.util.Collections.addAll;
 import static java.util.Collections.emptyList;
 import static org.hibernate.internal.util.StringHelper.getNonEmptyOrConjunctionIfBothNonEmpty;
 import static org.hibernate.internal.util.StringHelper.isEmpty;
@@ -139,6 +145,7 @@ import static org.hibernate.internal.util.StringHelper.replace;
 import static org.hibernate.internal.util.StringHelper.unqualify;
 import static org.hibernate.internal.util.collections.CollectionHelper.arrayList;
 import static org.hibernate.jdbc.Expectations.createExpectation;
+import static org.hibernate.metamodel.mapping.internal.CurrentState.hasHistory;
 import static org.hibernate.metamodel.mapping.internal.MappingModelCreationHelper.getTableIdentifierExpression;
 import static org.hibernate.pretty.MessageHelper.collectionInfoString;
 import static org.hibernate.sql.Template.renderWhereStringTemplate;
@@ -162,6 +169,10 @@ public abstract class AbstractCollectionPersister
 	private final CollectionSemantics<?,?> collectionSemantics;
 	private final EntityPersister ownerPersister;
 	private final SessionFactoryImplementor factory;
+
+	private final Map<Operation, CollectionLookupLoader> lookupLoaders = new ConcurrentHashMap<>();
+	private final EnumSet<Operation> customLookupSql = EnumSet.noneOf( Operation.class );
+	private final EnumSet<Operation> lookupsRequiringSqlAst = EnumSet.noneOf( Operation.class );
 
 	protected final String qualifiedTableName;
 	private final CollectionTableMapping tableMapping;
@@ -204,10 +215,9 @@ public abstract class AbstractCollectionPersister
 	protected final boolean[] indexColumnIsGettable;
 	@Nullable
 	protected final boolean[] indexColumnIsSettable;
+	@Nullable
+	protected final boolean[] indexColumnIsUpdatable;
 	protected final String[] elementColumnNames;
-	protected final String[] elementColumnWriters;
-	protected final String[] elementColumnReaders;
-	protected final String[] elementColumnReaderTemplates;
 	protected final String[] elementFormulaTemplates;
 	protected final String[] elementFormulas;
 	protected final boolean[] elementColumnIsGettable;
@@ -375,9 +385,6 @@ public abstract class AbstractCollectionPersister
 		final int elementSpan = elementBootDescriptor.getColumnSpan();
 		elementColumnAliases = new String[elementSpan];
 		elementColumnNames = new String[elementSpan];
-		elementColumnWriters = new String[elementSpan];
-		elementColumnReaders = new String[elementSpan];
-		elementColumnReaderTemplates = new String[elementSpan];
 		elementFormulaTemplates = new String[elementSpan];
 		elementFormulas = new String[elementSpan];
 		elementColumnIsSettable = new boolean[elementSpan];
@@ -394,13 +401,6 @@ public abstract class AbstractCollectionPersister
 			}
 			else if ( selectable instanceof Column column ) {
 				elementColumnNames[j] = column.getQuotedName( dialect );
-				elementColumnWriters[j] = column.getWriteExpr(
-						elementBootDescriptor.getSelectableType( factory.getRuntimeMetamodels(), j ),
-						dialect,
-						creationContext.getBootModel()
-				);
-				elementColumnReaders[j] = column.getReadExpr( dialect );
-				elementColumnReaderTemplates[j] = column.getTemplate( dialect, typeConfiguration );
 				elementColumnIsGettable[j] = true;
 				if ( elementType instanceof ComponentType || elementType instanceof AnyType ) {
 					// Implements desired behavior specifically for @ElementCollection mappings.
@@ -431,6 +431,7 @@ public abstract class AbstractCollectionPersister
 			indexFormulas = new String[indexSpan];
 			indexColumnIsGettable = new boolean[indexSpan];
 			indexColumnIsSettable = new boolean[indexSpan];
+			indexColumnIsUpdatable = new boolean[indexSpan];
 			indexColumnAliases = new String[indexSpan];
 			int i = 0;
 			boolean hasFormula = false;
@@ -454,6 +455,7 @@ public abstract class AbstractCollectionPersister
 					indexColumnNames[i] = indexColumn.getQuotedName( dialect );
 					indexColumnIsGettable[i] = true;
 					indexColumnIsSettable[i] = indexColumnInsertability[i] || indexColumnUpdatability[i];
+					indexColumnIsUpdatable[i] = indexColumnUpdatability[i];
 				}
 				i++;
 			}
@@ -463,6 +465,7 @@ public abstract class AbstractCollectionPersister
 			indexContainsFormula = false;
 			indexColumnIsGettable = null;
 			indexColumnIsSettable = null;
+			indexColumnIsUpdatable = null;
 			indexFormulaTemplates = null;
 			indexFormulas = null;
 			indexType = null;
@@ -572,6 +575,13 @@ public abstract class AbstractCollectionPersister
 		return sqlWhereString;
 	}
 
+	/// The restriction on the rows of the collection table which belong to
+	/// the collection, if any, with its columns qualified by the given alias.
+	@Nullable
+	protected String getSqlWhereString(@Nonnull String alias) {
+		return sqlWhereStringTemplate == null ? null : replace( sqlWhereStringTemplate, Template.TEMPLATE, alias );
+	}
+
 	private static int batchSize(@Nonnull Collection collection, @Nonnull SessionFactoryOptions options) {
 		final int batchSize = collection.getBatchSize();
 		return batchSize >= 0
@@ -658,19 +668,32 @@ public abstract class AbstractCollectionPersister
 		if ( resolveMappedBy( entityPersister, mappedByProperty )
 					instanceof DiscriminatedAssociationAttributeMapping anyMapping ) {
 			final var discriminatorMapping = anyMapping.getDiscriminatorMapping();
-			final var discriminatorValueDetails =
-					discriminatorMapping.getValueConverter()
-							.getDetailsForEntityName( ownerPersister.getEntityName() );
-			//noinspection unchecked
-			final String discriminatorLiteral =
-					discriminatorMapping.getUnderlyingJdbcMapping()
+			final var converter = discriminatorMapping.getValueConverter();
+			// The collection also belongs to instances of subclasses of the owner, and
+			// the @Any stores their own discriminator values, so accept all of them
+			final List<String> discriminatorLiterals = new ArrayList<>();
+			for ( String entityName : ownerPersister.getSubclassEntityNames() ) {
+				final var discriminatorValueDetails = converter.findDetailsForEntityName( entityName );
+				if ( discriminatorValueDetails != null ) {
+					//noinspection unchecked
+					discriminatorLiterals.add( discriminatorMapping.getUnderlyingJdbcMapping()
 							.getJdbcLiteralFormatter().toJdbcLiteral(
 									discriminatorValueDetails.getValue(),
 									creationContext.getDialect(),
 									creationContext.getSessionFactory().getWrapperOptions()
-							);
+							) );
+				}
+			}
+			if ( discriminatorLiterals.isEmpty() ) {
+				throw new MappingException( "No discriminator value of the @Any association '" + mappedByProperty
+						+ "' is mapped to the owner '" + ownerPersister.getEntityName()
+						+ "' of the collection '" + navigableRole.getFullPath() + "' or to any of its subclasses" );
+			}
+			final String discriminatorColumn = discriminatorMapping.getSelectableName();
 			return getNonEmptyOrConjunctionIfBothNonEmpty( collectionBootDescriptor.getWhere(),
-					discriminatorMapping.getSelectableName() + "=" + discriminatorLiteral );
+					discriminatorLiterals.size() == 1
+							? discriminatorColumn + "=" + discriminatorLiterals.get( 0 )
+							: discriminatorColumn + " in (" + String.join( ",", discriminatorLiterals ) + ")" );
 		}
 		else {
 			return collectionBootDescriptor.getWhere();
@@ -681,6 +704,19 @@ public abstract class AbstractCollectionPersister
 		sqlSelectSizeString = generateSelectSizeString( hasIndex() && !isMap() );
 		sqlDetectRowByIndexString = generateDetectRowByIndexString();
 		sqlDetectRowByElementString = generateDetectRowByElementString();
+		// An explicit SQL override owns this operation, including its parameter contract.
+		if ( getClass() != BasicCollectionPersister.class && getClass() != OneToManyPersister.class ) {
+			customLookupSql.clear();
+			if ( !sqlSelectSizeString.equals( defaultSelectSizeString( hasIndex() && !isMap() ) ) ) {
+				customLookupSql.add( Operation.SIZE );
+			}
+			if ( !java.util.Objects.equals( sqlDetectRowByIndexString, defaultDetectRowByIndexString() ) ) {
+				customLookupSql.add( Operation.INDEX_EXISTS );
+			}
+			if ( !sqlDetectRowByElementString.equals( defaultDetectRowByElementString() ) ) {
+				customLookupSql.add( Operation.ELEMENT_EXISTS );
+			}
+		}
 	}
 
 	private boolean isMap() {
@@ -756,6 +792,7 @@ public abstract class AbstractCollectionPersister
 
 	@Override
 	public void postInstantiate() throws MappingException {
+		initializeLookupOperations();
 		collectionLoader =
 				hasNamedQueryLoader()
 						// We pass null as metamodel because we did the initialization during construction already
@@ -875,9 +912,19 @@ public abstract class AbstractCollectionPersister
 	@Nullable
 	private CollectionLoader resolveSubSelectLoader(@Nonnull Object key, @Nonnull SharedSessionContractImplementor session) {
 		final var persistenceContext = session.getPersistenceContextInternal();
-		final var subselect =
-				persistenceContext.getBatchFetchQueue()
-						.getSubselect( session.generateEntityKey( key, getOwnerEntityPersister() ) );
+		final EntityKey ownerKey;
+		if ( getCollectionType().useLHSPrimaryKey() ) {
+			ownerKey = session.generateEntityKey( key, getOwnerEntityPersister() );
+		}
+		else {
+			final var collection = persistenceContext.getCollection( session.generateCollectionKey( this, key ) );
+			final var ownerEntry = collection == null ? null : persistenceContext.getEntry( collection.getOwner() );
+			if ( ownerEntry == null ) {
+				return null;
+			}
+			ownerKey = ownerEntry.getEntityKey();
+		}
+		final var subselect = persistenceContext.getBatchFetchQueue().getSubselect( ownerKey );
 		if ( subselect == null ) {
 			return null;
 		}
@@ -985,12 +1032,6 @@ public abstract class AbstractCollectionPersister
 		return elementClass;
 	}
 
-	@Nonnull
-	public Object incrementIndexByBase(@Nonnull Object index) {
-		final int baseIndex = attributeMapping.getIndexMetadata().getListIndexBase();
-		return baseIndex > 0 ? baseIndex + (Integer) index : index;
-	}
-
 	@Override
 	public boolean isPrimitiveArray() {
 		return isPrimitiveArray;
@@ -1051,6 +1092,14 @@ public abstract class AbstractCollectionPersister
 		}
 
 		if ( hasIndex() ) {
+			if ( baseIndex() != 0 ) {
+				// the result of a native SQL query is read as the stored index
+				final var selection = sqlSelections.get( i );
+				sqlSelections.set( i,
+						new SqlSelectionImpl( selection.getValuesArrayPosition(),
+								castNonNull( selection.getExpression().getColumnReference() )
+										.withoutValueTransformer() ) );
+			}
 			for ( String indexAlias : castNonNull( indexColumnAliases ) ) {
 				sqlSelections.set( i,
 						sqlSelection( columnSuffix, indexAlias, i, sqlSelections ) );
@@ -1089,9 +1138,14 @@ public abstract class AbstractCollectionPersister
 
 	@Nonnull
 	protected String generateSelectSizeString(boolean isIntegerIndexed) {
+		return defaultSelectSizeString( isIntegerIndexed );
+	}
+
+	@Nonnull
+	private String defaultSelectSizeString(boolean isIntegerIndexed) {
 		final String selectValue = isIntegerIndexed
 				? "max(" + castNonNull( getIndexColumnNames() )[0] + ") + 1"  // lists, arrays
-				: "count(" + getElementColumnNames()[0] + ")"; // sets, maps, bags
+				: "count(*)"; // sets, maps, bags
 		return new SimpleSelect( getFactory() )
 				.setTableName( getTableName() )
 				.addRestriction( getKeyColumnNames() )
@@ -1103,6 +1157,11 @@ public abstract class AbstractCollectionPersister
 
 	@Nullable
 	protected String generateDetectRowByIndexString() {
+		return defaultDetectRowByIndexString();
+	}
+
+	@Nullable
+	private String defaultDetectRowByIndexString() {
 		if ( !hasIndex() ) {
 			return null;
 		}
@@ -1122,6 +1181,11 @@ public abstract class AbstractCollectionPersister
 
 	@Nonnull
 	protected String generateDetectRowByElementString() {
+		return defaultDetectRowByElementString();
+	}
+
+	@Nonnull
+	private String defaultDetectRowByElementString() {
 		return new SimpleSelect( getFactory() )
 				.setTableName( getTableName() )
 				.addRestriction( getKeyColumnNames() )
@@ -1225,12 +1289,6 @@ public abstract class AbstractCollectionPersister
 	@Override
 	public boolean[] getElementColumnIsSettable() {
 		return elementColumnIsSettable;
-	}
-
-	@Nonnull
-	@Override
-	public UnaryOperator<Object> getIndexIncrementer() {
-		return this::incrementIndexByBase;
 	}
 
 	@Nonnull
@@ -1516,14 +1574,87 @@ public abstract class AbstractCollectionPersister
 		}
 	}
 
-	int baseIndex() {
-		final int listIndexBase = getAttributeMapping().getIndexMetadata().getListIndexBase();
-		//noinspection ManualMinMaxCalculation
-		return listIndexBase < 0 ? 0 : listIndexBase;
+	private void initializeLookupOperations() {
+		if ( attributeMapping.hasRowRestrictions( new LoadQueryInfluencers( factory ) ) ) {
+			lookupsRequiringSqlAst.addAll( EnumSet.allOf( Operation.class ) );
+		}
+		else {
+			checkLookupColumns( attributeMapping.getKeyDescriptor(), Operation.values() );
+			checkLookupColumns( attributeMapping.getElementDescriptor(), Operation.ELEMENT_EXISTS );
+			final var index = attributeMapping.getIndexDescriptor();
+			if ( index != null ) {
+				if ( isMap() ) {
+					checkLookupColumns( index, Operation.INDEX_EXISTS );
+				}
+				else {
+					// Size is one more than the highest logical index.
+					checkLookupColumns( index, Operation.INDEX_EXISTS, Operation.SIZE );
+				}
+			}
+		}
+	}
+
+	private void checkLookupColumns(ModelPart part, Operation... operations) {
+		part.forEachSelectable( (i, column) -> {
+			if ( column.getValueTransformer() != null ) {
+				addAll( lookupsRequiringSqlAst, operations );
+			}
+		} );
+	}
+
+	/**
+	 * Use the SQL AST when the plain statement would omit a row restriction
+	 * or a transformation of a column read by this lookup.
+	 */
+	private @Nullable CollectionLookupLoader lookupLoader(
+			Operation operation,
+			SharedSessionContractImplementor session
+	) {
+		// An explicit SQL override owns this operation, including its parameter contract,
+		// though it cannot read the collection as of a changeset.
+		if ( customLookupSql.contains( operation ) && !readsHistory( session ) ) {
+			return null;
+		}
+		final var influencers = session.getLoadQueryInfluencers();
+		if ( attributeMapping.isAffectedByRowRestrictions( influencers, true ) ) {
+			return new CollectionLookupLoader( attributeMapping, operation, influencers );
+		}
+		return lookupsRequiringSqlAst.contains( operation )
+				? lookupLoaders.computeIfAbsent( operation,
+						op -> new CollectionLookupLoader( attributeMapping, op, new LoadQueryInfluencers( factory ) ) )
+				: null;
+	}
+
+	// A custom SQL override expects the stored index.
+	private int baseIndex() {
+		return hasIndex() && !isMap() ? attributeMapping.getIndexMetadata().getListIndexBase() : 0;
+	}
+
+	@Nonnull
+	@Override
+	public Object getRowMutationIndex(@Nonnull Object index, @Nonnull MutationDetails details) {
+		final int base = details.getCustomSql() == null ? 0 : baseIndex();
+		return base == 0 ? index : (Integer) index + base;
+	}
+
+	/**
+	 * Whether the session reads this collection as of a changeset, which the
+	 * statements counting and detecting its rows do not, since they read its
+	 * current state.
+	 */
+	private boolean readsHistory(@Nonnull SharedSessionContractImplementor session) {
+		final var influencers = session.getLoadQueryInfluencers();
+		return influencers.getTemporalIdentifier() != null
+			&& !influencers.isAllRevisions()
+			&& hasHistory( attributeMapping );
 	}
 
 	@Override
 	public int getSize(@Nonnull Object key, @Nonnull SharedSessionContractImplementor session) {
+		final var loader = lookupLoader( Operation.SIZE, session );
+		if ( loader != null ) {
+			return loader.size( key, session );
+		}
 		try {
 			final var jdbcCoordinator = session.getJdbcCoordinator();
 			final var statement = jdbcCoordinator.getStatementPreparer().prepareStatement( sqlSelectSizeString );
@@ -1532,7 +1663,11 @@ public abstract class AbstractCollectionPersister
 				getKeyType().nullSafeSet( statement, key, 1, session );
 				final var resultSet = jdbcCoordinator.getResultSetReturn().extract( statement, sqlSelectSizeString );
 				try {
-					return resultSet.next() ? resultSet.getInt( 1 ) - baseIndex() : 0;
+					if ( !resultSet.next() ) {
+						return 0;
+					}
+					final int size = resultSet.getInt( 1 );
+					return resultSet.wasNull() ? 0 : size - baseIndex();
 				}
 				finally {
 					resourceRegistry.release( resultSet, statement );
@@ -1555,22 +1690,35 @@ public abstract class AbstractCollectionPersister
 
 	@Override
 	public boolean indexExists(@Nonnull Object key, @Nonnull Object index, @Nonnull SharedSessionContractImplementor session) {
-		return exists( key, incrementIndexByBase( index ), castNonNull( getIndexType() ), castNonNull( sqlDetectRowByIndexString ), session );
+		return exists(
+				Operation.INDEX_EXISTS,
+				key,
+				index,
+				castNonNull( getIndexType() ),
+				castNonNull( sqlDetectRowByIndexString ),
+				session
+		);
 	}
 
 	@Override
 	public boolean elementExists(@Nonnull Object key, @Nullable Object element, @Nonnull SharedSessionContractImplementor session) {
-		return exists( key, element, getElementType(), sqlDetectRowByElementString, session );
+		return exists( Operation.ELEMENT_EXISTS, key, element, getElementType(), sqlDetectRowByElementString, session );
 	}
 
-	private boolean exists(@Nonnull Object key, @Nullable Object indexOrElement, @Nonnull Type indexOrElementType, @Nonnull String sql, @Nonnull SharedSessionContractImplementor session) {
+	private boolean exists(Operation operation, @Nonnull Object key, @Nullable Object indexOrElement, @Nonnull Type indexOrElementType, @Nonnull String sql, @Nonnull SharedSessionContractImplementor session) {
+		final var loader = lookupLoader( operation, session );
+		if ( loader != null ) {
+			return loader.exists( key, indexOrElement, session );
+		}
 		try {
 			final var jdbcCoordinator = session.getJdbcCoordinator();
 			final var statement = jdbcCoordinator.getStatementPreparer().prepareStatement( sql );
 			final var resourceRegistry = jdbcCoordinator.getLogicalConnection().getResourceRegistry();
 			try {
 				getKeyType().nullSafeSet( statement, key, 1, session );
-				indexOrElementType.nullSafeSet( statement, indexOrElement, keyColumnNames.length + 1, session );
+				final int base = operation == Operation.INDEX_EXISTS ? baseIndex() : 0;
+				final var value = base == 0 ? indexOrElement : (Integer) indexOrElement + base;
+				indexOrElementType.nullSafeSet( statement, value, keyColumnNames.length + 1, session );
 				final var resultSet = jdbcCoordinator.getResultSetReturn().extract( statement, sql );
 				try {
 					return resultSet.next();
@@ -1601,8 +1749,7 @@ public abstract class AbstractCollectionPersister
 	@Override
 	public Object getElementByIndex(@Nonnull Object key, @Nonnull Object index, @Nonnull SharedSessionContractImplementor session, @Nullable Object owner) {
 		final var influencers = session.getLoadQueryInfluencers();
-		if ( influencers.hasEnabledFilters()
-			&& isAffectedByFilters( new HashSet<>(), attributeMapping.getElementDescriptor(), influencers, true ) ) {
+		if ( attributeMapping.isAffectedByRowRestrictions( influencers, true ) ) {
 			return new CollectionElementLoaderByIndex( attributeMapping, influencers, factory )
 					.load( key, index, session );
 		}
@@ -1913,6 +2060,14 @@ public abstract class AbstractCollectionPersister
 		);
 	}
 
+	protected void applyDeleteAllRowsBindings(
+			@Nonnull Object key,
+			@Nonnull SharedSessionContractImplementor session,
+			@Nonnull JdbcValueBindings jdbcValueBindings) {
+		getAttributeMapping().getKeyDescriptor().getKeyPart().decompose(
+				key, 0, jdbcValueBindings, null, RowMutationOperations.DEFAULT_RESTRICTOR, session );
+	}
+
 	@Nonnull
 	protected JdbcMutationOperation buildDeleteAllOperation(@Nonnull MutatingTableReference tableReference) {
 		return tableMapping.getDeleteDetails().getCustomSql() != null
@@ -1977,11 +2132,8 @@ public abstract class AbstractCollectionPersister
 			restrictionBindings.add(
 					new ColumnValueBinding(
 							columnValueParameter.getColumnReference(),
-							new ColumnWriteFragment(
-									"?",
-									columnValueParameter,
-									selectableMapping
-							)
+							selectableMapping,
+							columnValueParameter
 					)
 			);
 		});

@@ -12,6 +12,7 @@ import org.hibernate.engine.FetchTiming;
 import org.hibernate.engine.internal.UnsavedValueFactory;
 import org.hibernate.engine.spi.SharedSessionContractImplementor;
 import org.hibernate.engine.spi.VersionValue;
+import org.hibernate.metamodel.mapping.transform.spi.ColumnValueTransformer;
 import org.hibernate.spi.IndexedConsumer;
 import org.hibernate.mapping.KeyValue;
 import org.hibernate.mapping.RootClass;
@@ -118,6 +119,11 @@ public class EntityVersionMappingImpl implements EntityVersionMapping, FetchOpti
 	}
 
 	@Override
+	public @Nullable ColumnValueTransformer getValueTransformer() {
+		return getVersionAttribute().getValueTransformer();
+	}
+
+	@Override
 	public boolean isFormula() {
 		return false;
 	}
@@ -145,16 +151,6 @@ public class EntityVersionMappingImpl implements EntityVersionMapping, FetchOpti
 	@Override
 	public boolean hasPartitionedSelectionMapping() {
 		return false;
-	}
-
-	@Override
-	public @Nullable String getCustomReadExpression() {
-		return null;
-	}
-
-	@Override
-	public @Nullable String getCustomWriteExpression() {
-		return null;
 	}
 
 	@Override

@@ -3,12 +3,20 @@ package org.hibernate.sql.ast.spi.model;
 import jakarta.annotation.Nonnull;
 
 import jakarta.annotation.Nullable;
+import org.hibernate.Incubating;
 import org.hibernate.engine.jdbc.mutation.ParameterUsage;
 import org.hibernate.metamodel.mapping.JdbcMapping;
+import org.hibernate.metamodel.mapping.SqlTypedMapping;
+import org.hibernate.metamodel.mapping.internal.SqlTypedMappingImpl;
 import org.hibernate.sql.ast.spi.SqlAstWalker;
 import org.hibernate.sql.ast.spi.query.expression.ColumnReference;
-import org.hibernate.sql.exec.internal.AbstractJdbcParameter;
+import org.hibernate.sql.exec.internal.SqlTypedMappingJdbcParameter;
+import org.hibernate.sql.exec.spi.ExecutionContext;
 import org.hibernate.sql.exec.spi.JdbcParameterBinder;
+import org.hibernate.type.descriptor.ParameterContext;
+
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
 
 /// Parameter descriptor specific to mutations.
 /// It exposes metadata about the parameter.
@@ -29,14 +37,29 @@ import org.hibernate.sql.exec.spi.JdbcParameterBinder;
 /// Hibernate.
 ///
 /// @author Steve Ebersole
-public class ColumnValueParameter extends AbstractJdbcParameter {
+public class ColumnValueParameter extends SqlTypedMappingJdbcParameter {
 	private final ColumnReference columnReference;
 	private final ParameterUsage usage;
+	private final ParameterContext parameterContext;
 
 	public ColumnValueParameter(ColumnReference columnReference, ParameterUsage usage) {
-		super( columnReference.getJdbcMapping() );
+		this( columnReference, usage, new SqlTypedMappingImpl( columnReference.getJdbcMapping() ) );
+	}
+
+	public ColumnValueParameter(ColumnReference columnReference, ParameterUsage usage, SqlTypedMapping mapping) {
+		this( columnReference, usage, mapping, ParameterContext.OTHER );
+	}
+
+	private ColumnValueParameter(
+			ColumnReference columnReference,
+			ParameterUsage usage,
+			SqlTypedMapping mapping,
+			ParameterContext parameterContext
+	) {
+		super( mapping );
 		this.columnReference = columnReference;
 		this.usage = usage;
+		this.parameterContext = parameterContext;
 	}
 
 	public ColumnValueParameter(ColumnReference columnReference) {
@@ -51,6 +74,41 @@ public class ColumnValueParameter extends AbstractJdbcParameter {
 
 	public ParameterUsage getUsage() {
 		return usage;
+	}
+
+	/// The context in which this parameter was rendered into the SQL statement.
+	/// This is [ParameterContext#OTHER], unless a SQL AST translator rendered the
+	/// parameter as direct column value and registered the parameter returned by
+	/// [#withParameterContext(ParameterContext)] as binder.
+	///
+	/// @since 8.0
+	@Incubating(since = "8.0")
+	public ParameterContext getParameterContext() {
+		return parameterContext;
+	}
+
+	/// Returns this parameter if it already has the given context,
+	/// or otherwise a copy of this parameter with the given context.
+	///
+	/// @since 8.0
+	@Incubating(since = "8.0")
+	@Override
+	public ColumnValueParameter withParameterContext(ParameterContext parameterContext) {
+		return this.parameterContext == parameterContext
+				? this
+				: new ColumnValueParameter( columnReference, usage, getSqlTypedMapping(), parameterContext );
+	}
+
+	@Override
+	protected void bindParameterValue(
+			JdbcMapping jdbcMapping,
+			PreparedStatement statement,
+			Object bindValue,
+			int startPosition,
+			ExecutionContext executionContext) throws SQLException {
+		//noinspection unchecked
+		jdbcMapping.getJdbcValueBinder()
+				.bind( statement, bindValue, startPosition, executionContext.getSession(), parameterContext );
 	}
 
 	/// The binder for this parameter.

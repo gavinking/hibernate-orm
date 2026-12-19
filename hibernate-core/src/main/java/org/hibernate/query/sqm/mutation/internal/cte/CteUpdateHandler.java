@@ -12,6 +12,7 @@ import org.hibernate.engine.spi.SessionFactoryImplementor;
 import org.hibernate.internal.util.MutableObject;
 import org.hibernate.internal.util.collections.CollectionHelper;
 import org.hibernate.metamodel.mapping.EntityMappingType;
+import org.hibernate.metamodel.mapping.SelectableConsumer;
 import org.hibernate.persister.entity.EntityPersister;
 import org.hibernate.query.SemanticException;
 import org.hibernate.query.results.internal.TableGroupImpl;
@@ -46,6 +47,8 @@ import org.hibernate.sql.ast.spi.query.update.Assignment;
 import org.hibernate.sql.ast.spi.query.update.UpdateStatement;
 import org.hibernate.sql.exec.spi.JdbcParameterBindings;
 import org.hibernate.sql.results.internal.SqlSelectionImpl;
+
+import static org.hibernate.query.sqm.mutation.internal.MatchingIdSelectionHelper.matchingIdColumn;
 
 /**
  *
@@ -175,19 +178,11 @@ public class CteUpdateHandler extends AbstractCteMutationHandler implements Upda
 						tableExpression,
 						"dml_"
 				);
-				final List<ColumnReference> existsKeyColumns = new ArrayList<>( idSelectCte.getCteTable().getCteColumns().size() );
-				final String[] keyColumns = entityPersister.getKeyColumns( i );
-				entityPersister.getIdentifierMapping().forEachSelectable(
-						(selectionIndex, selectableMapping) -> {
-							existsKeyColumns.add(
-									new ColumnReference(
-											existsTableReference,
-											keyColumns[selectionIndex],
-											selectableMapping.getJdbcMapping()
-									)
-							);
-						}
-				);
+				final var keyColumns = entityPersister.getKeyColumns( i );
+				final var existsKeyColumns = new ArrayList<ColumnReference>( keyColumns.length );
+				final SelectableConsumer collectKeyColumn = (index, selectable) ->
+						existsKeyColumns.add( matchingIdColumn( existsTableReference, selectable ) );
+				collectKeyColumn.accept( entityPersister.getIdentifierMapping(), tableExpression, keyColumns );
 
 				// Copy the subquery contents into a root query
 				final QuerySpec querySpec = createIdSubQuery( idSelectCte, null, factory ).asRootQuery();
@@ -271,14 +266,8 @@ public class CteUpdateHandler extends AbstractCteMutationHandler implements Upda
 							tableExpression
 					);
 					final List<ColumnReference> columnReferences = new ArrayList<>( idSelectCte.getCteTable().getCteColumns().size() );
-					tableColumnsVisitationSupplier.get().accept(
-							(index, selectable) -> columnReferences.add(
-									new ColumnReference(
-											dmlTableReference,
-											selectable
-									)
-							)
-					);
+					tableColumnsVisitationSupplier.get().accept( (index, selectable) ->
+							columnReferences.add( matchingIdColumn( dmlTableReference, selectable ) ) );
 					final MutationStatement dmlStatement = new UpdateStatement(
 							dmlTableReference,
 							assignmentList,
@@ -310,7 +299,7 @@ public class CteUpdateHandler extends AbstractCteMutationHandler implements Upda
 			return tableReferenceByQualifier;
 		}
 
-		throw new SemanticException( "Assignment referred to column of a joined association: " + columnReference );
+		throw new SemanticException( "Assignment referred to column of a joined association: " + columnReference, (String) null );
 	}
 
 	@Override

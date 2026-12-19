@@ -15,8 +15,13 @@ import java.util.List;
 import java.util.Map;
 
 import javax.xml.namespace.QName;
+import javax.xml.stream.XMLInputFactory;
+import javax.xml.stream.XMLStreamException;
+import javax.xml.stream.XMLStreamReader;
 
 import jakarta.xml.bind.annotation.XmlElement;
+import org.hibernate.boot.cfgxml.internal.XmlFactoryUtil;
+import org.hibernate.sql.spi.StringBuilderDialectSqlAppender;
 import org.hibernate.type.descriptor.jdbc.XmlHelper;
 import org.hibernate.internal.build.AllowReflection;
 import org.hibernate.internal.util.ReflectHelper;
@@ -33,11 +38,15 @@ import jakarta.xml.bind.JAXBElement;
 import jakarta.xml.bind.JAXBException;
 import jakarta.xml.bind.JAXBIntrospector;
 import jakarta.xml.bind.Marshaller;
+import jakarta.xml.bind.UnmarshalException;
 import jakarta.xml.bind.Unmarshaller;
 import jakarta.xml.bind.annotation.XmlAnyElement;
 import jakarta.xml.bind.annotation.XmlRootElement;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
+
+import static org.hibernate.type.internal.JavaSerializationHelper.appendEncodedString;
+import static org.hibernate.type.internal.JavaSerializationHelper.fromEncodedString;
 
 /**
  * @author Christian Beikov
@@ -50,6 +59,7 @@ public final class JaxbXmlFormatMapper implements FormatMapper {
 	private final String collectionElementTagName;
 	private final String mapKeyTagName;
 	private final String mapValueTagName;
+	private final XMLInputFactory staxFactory;
 
 	public JaxbXmlFormatMapper() {
 		this( true );
@@ -67,6 +77,9 @@ public final class JaxbXmlFormatMapper implements FormatMapper {
 			mapKeyTagName = "k";
 			mapValueTagName = "v";
 		}
+		staxFactory = XMLInputFactory.newInstance();
+		// Values parsed here are runtime data (database, parameters, cache), never resolve DTDs or external entities
+		XmlFactoryUtil.configureXmlFactory( staxFactory, false );
 	}
 
 	@Override
@@ -104,8 +117,7 @@ public final class JaxbXmlFormatMapper implements FormatMapper {
 					}
 				}
 				final Unmarshaller unmarshaller = context.createUnmarshaller();
-				final ManagedMapWrapper mapWrapper = (ManagedMapWrapper) unmarshaller
-						.unmarshal( new StringReader( charSequence.toString() ) );
+				final ManagedMapWrapper mapWrapper = (ManagedMapWrapper) unmarshal( unmarshaller, charSequence );
 				final Map<Object, Object> map = CollectionHelper.linkedMapOfSize( mapWrapper.size() >> 1 );
 				final JAXBIntrospector jaxbIntrospector = context.createJAXBIntrospector();
 				final JAXBElementTransformer keyTransformer;
@@ -176,8 +188,7 @@ public final class JaxbXmlFormatMapper implements FormatMapper {
 					context = JAXBContext.newInstance( CollectionWrapper.class );
 				}
 				final Unmarshaller unmarshaller = context.createUnmarshaller();
-				final CollectionWrapper collectionWrapper = (CollectionWrapper) unmarshaller
-						.unmarshal( new StringReader( charSequence.toString() ) );
+				final CollectionWrapper collectionWrapper = (CollectionWrapper) unmarshal( unmarshaller, charSequence );
 				final Collection<Object> elements = collectionWrapper.elements;
 				final Collection<Object> collection = new ArrayList<>( elements.size() );
 				final JAXBIntrospector jaxbIntrospector = context.createJAXBIntrospector();
@@ -212,8 +223,7 @@ public final class JaxbXmlFormatMapper implements FormatMapper {
 				final Class<?> valueClass = javaType.getJavaTypeClass().getComponentType();
 				final JAXBContext context = JAXBContext.newInstance( CollectionWrapper.class, valueClass );
 				final Unmarshaller unmarshaller = context.createUnmarshaller();
-				final CollectionWrapper collectionWrapper = (CollectionWrapper) unmarshaller
-						.unmarshal( new StringReader( charSequence.toString() ) );
+				final CollectionWrapper collectionWrapper = (CollectionWrapper) unmarshal( unmarshaller, charSequence );
 				final Collection<Object> elements = collectionWrapper.elements;
 				final JAXBIntrospector jaxbIntrospector = context.createJAXBIntrospector();
 				final JAXBElementTransformer valueTransformer;
@@ -264,11 +274,26 @@ public final class JaxbXmlFormatMapper implements FormatMapper {
 			else {
 				final JAXBContext context = JAXBContext.newInstance( javaType.getJavaTypeClass() );
 				//noinspection unchecked
-				return (T) context.createUnmarshaller().unmarshal( new StringReader( charSequence.toString() ) );
+				return (T) unmarshal( context.createUnmarshaller(), charSequence );
 			}
 		}
 		catch (JAXBException e) {
 			throw new IllegalArgumentException( "Could not deserialize string to java type: " + javaType, e );
+		}
+	}
+
+	private Object unmarshal(Unmarshaller unmarshaller, CharSequence charSequence) throws JAXBException {
+		try {
+			final XMLStreamReader reader = staxFactory.createXMLStreamReader( new StringReader( charSequence.toString() ) );
+			try {
+				return unmarshaller.unmarshal( reader );
+			}
+			finally {
+				reader.close();
+			}
+		}
+		catch (XMLStreamException e) {
+			throw new UnmarshalException( e );
 		}
 	}
 
@@ -279,7 +304,8 @@ public final class JaxbXmlFormatMapper implements FormatMapper {
 		}
 		try {
 			final StringWriter stringWriter = new StringWriter();
-			final StringBuilderSqlAppender appender = new StringBuilderSqlAppender();
+			final StringBuilderDialectSqlAppender appender =
+					new StringBuilderDialectSqlAppender( wrapperOptions.getDialect() );
 			if ( Map.class.isAssignableFrom( javaType.getJavaTypeClass() ) ) {
 				final JAXBContext context;
 				final Class<?> keyClass;
@@ -476,7 +502,8 @@ public final class JaxbXmlFormatMapper implements FormatMapper {
 					final JavaTypeJAXBElementTransformer transformer = new JavaTypeJAXBElementTransformer(
 							appender,
 							( (BasicPluralJavaType<?>) javaType ).getElementJavaType(),
-							collectionElementTagName
+							collectionElementTagName,
+							wrapperOptions
 					);
 					for ( int i = 0; i < length; i++ ) {
 						list.add( transformer.toJAXBElement( Array.get( value, i ) ) );
@@ -556,7 +583,7 @@ public final class JaxbXmlFormatMapper implements FormatMapper {
 		}
 		final QName elementName = exampleElement == null ? null : introspector.getElementName( exampleElement );
 		if ( elementName == null && elementJavaType.getJavaTypeClass() != String.class ) {
-			return new JavaTypeJAXBElementTransformer( appender, elementJavaType, tagName );
+			return new JavaTypeJAXBElementTransformer( appender, elementJavaType, tagName, wrapperOptions );
 		}
 		return new SimpleJAXBElementTransformer( elementJavaType.getJavaTypeClass(), tagName );
 	}
@@ -677,12 +704,15 @@ public final class JaxbXmlFormatMapper implements FormatMapper {
 		private final StringBuilderSqlAppender appender;
 		private final JavaType<Object> elementJavaType;
 		private final QName tagName;
+		private final WrapperOptions options;
 
 		public JavaTypeJAXBElementTransformer(
 				StringBuilderSqlAppender appender,
 				JavaType<?> elementJavaType,
-				String tagName) {
+				String tagName,
+				WrapperOptions options) {
 			this.appender = appender;
+			this.options = options;
 			//noinspection unchecked
 			this.elementJavaType = (JavaType<Object>) elementJavaType;
 			this.tagName = new QName( tagName );
@@ -695,7 +725,7 @@ public final class JaxbXmlFormatMapper implements FormatMapper {
 				value = null;
 			}
 			else {
-				elementJavaType.appendEncodedString( appender, o );
+				appendEncodedString( elementJavaType, appender, o, options );
 				value = appender.toString();
 				appender.getStringBuilder().setLength( 0 );
 			}
@@ -705,12 +735,12 @@ public final class JaxbXmlFormatMapper implements FormatMapper {
 		@Override
 		public Object fromJAXBElement(Object element, Unmarshaller unmarshaller) throws JAXBException {
 			final String value = element == null ? null : unmarshaller.unmarshal( (Node) element, String.class ).getValue();
-			return value == null ? null : elementJavaType.fromEncodedString( value, 0, value.length() );
+			return value == null ? null : fromEncodedString( elementJavaType, value, 0, value.length(), options );
 		}
 
 		@Override
 		public Object fromXmlContent(String content) {
-			return content == null ? null : elementJavaType.fromEncodedString( content, 0, content.length() );
+			return content == null ? null : fromEncodedString( elementJavaType, content, 0, content.length(), options );
 		}
 	}
 }

@@ -3,6 +3,9 @@ package org.hibernate.mapping;
 import java.util.function.Supplier;
 
 import org.hibernate.boot.spi.MetadataBuildingContext;
+import org.hibernate.engine.spi.SessionFactoryImplementor;
+import org.hibernate.metamodel.mapping.transform.internal.ListIndexTransformer;
+import org.hibernate.metamodel.mapping.transform.spi.ColumnValueTransformerFactory;
 import org.hibernate.resource.beans.spi.ManagedBean;
 import org.hibernate.type.CollectionType;
 import org.hibernate.type.ListType;
@@ -60,5 +63,35 @@ public non-sealed class List extends IndexedCollection {
 
 	public void setBaseIndex(int baseIndex) {
 		this.baseIndex = baseIndex;
+		if ( getIndex() != null ) {
+			applyIndexBase();
+		}
+	}
+
+	@Override
+	public void setIndex(Value index) {
+		super.setIndex( index );
+		if ( baseIndex != 0 ) {
+			applyIndexBase();
+		}
+	}
+
+	private void applyIndexBase() {
+		if ( getIndex().getSelectables().get( 0 ) instanceof Column column ) {
+			if ( baseIndex != 0 ) {
+				column.setValueTransformerFactory( new IndexTransformerFactory( baseIndex ) );
+			}
+			else if ( column.getValueTransformerFactory() instanceof IndexTransformerFactory ) {
+				column.setValueTransformerFactory( null );
+			}
+		}
+	}
+
+	private record IndexTransformerFactory(int base) implements ColumnValueTransformerFactory {
+		@Override
+		public ListIndexTransformer forSessionFactory(SessionFactoryImplementor factory) {
+			final var type = factory.getTypeConfiguration().getBasicTypeForJavaType( Integer.class );
+			return new ListIndexTransformer( base, type );
+		}
 	}
 }

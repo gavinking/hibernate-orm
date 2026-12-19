@@ -5,6 +5,7 @@ import jakarta.annotation.Nullable;
 
 import java.util.Collection;
 import java.util.Collections;
+import java.util.List;
 import java.util.function.BiConsumer;
 
 import org.hibernate.spi.IndexedConsumer;
@@ -16,6 +17,7 @@ import org.hibernate.metamodel.spi.EmbeddableInstantiator;
 import org.hibernate.metamodel.mapping.internal.ToOneAttributeMapping;
 import org.hibernate.metamodel.spi.EmbeddableRepresentationStrategy;
 import org.hibernate.spi.NavigablePath;
+import org.hibernate.sql.ast.spi.query.expression.Expression;
 import org.hibernate.sql.ast.spi.query.select.SqlSelection;
 import org.hibernate.sql.ast.spi.query.from.TableGroup;
 import org.hibernate.sql.ast.spi.query.from.TableGroupProducer;
@@ -116,6 +118,21 @@ public interface EmbeddableMappingType extends ManagedMappingType, SelectableMap
 		return getAggregateMapping() != null;
 	}
 
+	/**
+	 * Construct the expression for a complete aggregate from its JDBC values.
+	 * When {@link #shouldBindAggregateMapping()} is true, the only value is
+	 * the aggregate itself. Otherwise the values are its components in
+	 * selectable order.
+	 *
+	 * @since 8.1
+	 */
+	default Expression createAggregateWriteExpression(List<? extends Expression> values) {
+		if ( values.size() != 1 ) {
+			throw new IllegalArgumentException( "Expected a single JDBC value for the aggregate" );
+		}
+		return values.get( 0 );
+	}
+
 	default boolean shouldBindAggregateMapping() {
 		return getAggregateMapping() != null;
 	}
@@ -143,6 +160,7 @@ public interface EmbeddableMappingType extends ManagedMappingType, SelectableMap
 
 	/**
 	 * Different from {@link #getJdbcTypeCount()} as this will treat an aggregate as a single element.
+	 * The discriminator of this embeddable, if any, is not included.
 	 */
 	default int getJdbcValueCount() {
 		final int numberOfAttributeMappings = getNumberOfAttributeMappings();
@@ -150,9 +168,10 @@ public interface EmbeddableMappingType extends ManagedMappingType, SelectableMap
 		for ( int i = 0; i < numberOfAttributeMappings; i++ ) {
 			final AttributeMapping attributeMapping = getAttributeMapping( i );
 			final MappingType mappedType = attributeMapping.getMappedType();
-			if ( mappedType instanceof EmbeddableMappingType embeddableMappingType
-					&& embeddableMappingType.getAggregateMapping() != null ) {
-				count++;
+			if ( mappedType instanceof EmbeddableMappingType embeddableMappingType ) {
+				count += embeddableMappingType.getAggregateMapping() == null
+						? embeddableMappingType.getJdbcValueCount() + ( embeddableMappingType.isPolymorphic() ? 1 : 0 )
+						: 1;
 			}
 			else {
 				count += attributeMapping.getJdbcTypeCount();
@@ -207,7 +226,7 @@ public interface EmbeddableMappingType extends ManagedMappingType, SelectableMap
 					if ( subSelectable != null ) {
 						return subSelectable;
 					}
-					count += embeddableMappingType.getJdbcValueCount();
+					count += embeddableMappingType.getJdbcValueCount() + ( embeddableMappingType.isPolymorphic() ? 1 : 0 );
 				}
 				else {
 					if ( count == columnIndex ) {
@@ -253,7 +272,7 @@ public interface EmbeddableMappingType extends ManagedMappingType, SelectableMap
 					if ( selectableIndex != -1 ) {
 						return offset + selectableIndex;
 					}
-					offset += embeddableMappingType.getJdbcTypeCount();
+					offset += embeddableMappingType.getJdbcValueCount() + ( embeddableMappingType.isPolymorphic() ? 1 : 0 );
 				}
 			}
 			else if ( attributeMapping instanceof SelectableMapping selectableMapping) {

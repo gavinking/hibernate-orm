@@ -2,7 +2,6 @@ package org.hibernate.boot.spi;
 
 import java.util.Map;
 import java.util.TimeZone;
-import java.util.function.Supplier;
 
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -12,9 +11,10 @@ import org.hibernate.CacheMode;
 import org.hibernate.CustomEntityDirtinessStrategy;
 import org.hibernate.EntityNameResolver;
 import org.hibernate.cfg.CheckHandling;
+import org.hibernate.cfg.JavaSerializationHandling;
 import org.hibernate.FlushMode;
 import org.hibernate.GraphParserMode;
-import org.hibernate.Interceptor;
+import org.hibernate.callback.spi.ConfiguredInterceptor;
 import org.hibernate.LockOptions;
 import org.hibernate.SessionEventListener;
 import org.hibernate.SessionFactoryObserver;
@@ -22,6 +22,7 @@ import org.hibernate.audit.AuditStrategy;
 import org.hibernate.StatementObserver;
 import org.hibernate.temporal.TemporalTableStrategy;
 import org.hibernate.context.spi.TenantCredentialsMapper;
+import org.hibernate.context.spi.TenantDataSourceMapper;
 import org.hibernate.context.spi.TenantSchemaMapper;
 import org.hibernate.metamodel.mapping.EntityMappingType;
 import org.hibernate.metamodel.spi.RuntimeModelCreationContext;
@@ -131,9 +132,9 @@ public class AbstractDelegatingSessionFactoryOptions implements SessionFactoryOp
 	}
 
 	@Override
-	@Nullable
-	public Interceptor getInterceptor() {
-		return delegate.getInterceptor();
+	@Nonnull
+	public ConfiguredInterceptor getConfiguredInterceptor() {
+		return delegate.getConfiguredInterceptor();
 	}
 
 	@Override
@@ -251,6 +252,12 @@ public class AbstractDelegatingSessionFactoryOptions implements SessionFactoryOp
 	@Nullable
 	public TenantSchemaMapper<Object> getTenantSchemaMapper() {
 		return delegate.getTenantSchemaMapper();
+	}
+
+	@Override
+	@Nullable
+	public TenantDataSourceMapper<Object> getTenantDataSourceMapper() {
+		return delegate.getTenantDataSourceMapper();
 	}
 
 	@Override
@@ -401,12 +408,6 @@ public class AbstractDelegatingSessionFactoryOptions implements SessionFactoryOp
 
 	@Override
 	@Nullable
-	public Supplier<? extends Interceptor> getStatelessInterceptorImplementorSupplier() {
-		return delegate.getStatelessInterceptorImplementorSupplier();
-	}
-
-	@Override
-	@Nullable
 	public HqlTranslator getCustomHqlTranslator() {
 		return delegate.getCustomHqlTranslator();
 	}
@@ -469,6 +470,11 @@ public class AbstractDelegatingSessionFactoryOptions implements SessionFactoryOp
 	@Override
 	public CheckHandling getFinalPersistentFieldsHandling() {
 		return delegate.getFinalPersistentFieldsHandling();
+	}
+
+	@Override
+	public JavaSerializationHandling getJavaSerializationHandling() {
+		return delegate.getJavaSerializationHandling();
 	}
 
 	@Override
@@ -575,6 +581,11 @@ public class AbstractDelegatingSessionFactoryOptions implements SessionFactoryOp
 	@Deprecated(since = "8.0")
 	public boolean isPreferJavaTimeJdbcTypesEnabled() {
 		return delegate.isPreferJavaTimeJdbcTypesEnabled();
+	}
+
+	@Override
+	public boolean isTemporalPreservationEnabled() {
+		return delegate.isTemporalPreservationEnabled();
 	}
 
 	@Override

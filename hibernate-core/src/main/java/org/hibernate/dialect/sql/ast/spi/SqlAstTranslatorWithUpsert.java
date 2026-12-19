@@ -6,6 +6,7 @@ import java.util.List;
 import org.hibernate.jdbc.Expectation;
 import org.hibernate.sql.ast.spi.Statement;
 import org.hibernate.sql.exec.spi.JdbcOperation;
+import org.hibernate.sql.spi.StringBuilderSqlAppender;
 import org.hibernate.sql.spi.mutation.MutationOperation;
 import org.hibernate.sql.ast.spi.model.ColumnValueBinding;
 import org.hibernate.sql.ast.spi.model.OptionalTableUpdate;
@@ -27,18 +28,14 @@ public class SqlAstTranslatorWithUpsert<T extends JdbcOperation> extends Abstrac
 	 * Create the MutationOperation for performing the DELETE or UPSERT
 	 */
 	public MutationOperation createMergeOperation(OptionalTableUpdate optionalTableUpdate) {
-		renderUpsertStatement( optionalTableUpdate );
-
-		final UpsertOperation upsertOperation = new UpsertOperation(
-				optionalTableUpdate.getMutatingTable().getTableMapping(),
-				optionalTableUpdate.getMutationTarget(),
-				getSql(),
-				// Without value bindings, the upsert may have an update count of 0
-				expectation( optionalTableUpdate ),
-				getParameterBinders()
-		);
-
-		return new DeleteOrUpsertOperation( upsertOperation, optionalTableUpdate );
+		return DeleteOrUpsertOperation.create( optionalTableUpdate, () -> {
+			renderUpsertStatement( optionalTableUpdate );
+			return new UpsertOperation(
+					optionalTableUpdate.getMutatingTable().getTableMapping(),
+					optionalTableUpdate.getMutationTarget(), getSql(),
+					expectation( optionalTableUpdate ), getParameterBinders()
+			);
+		} );
 	}
 
 	protected Expectation expectation(OptionalTableUpdate optionalTableUpdate) {
@@ -122,7 +119,7 @@ public class SqlAstTranslatorWithUpsert<T extends JdbcOperation> extends Abstrac
 			}
 			final ColumnValueBinding keyBinding = keyBindings.get( i );
 			columnList.append( keyBinding.getColumnReference().getColumnExpression() );
-			renderColumnWrite( keyBinding );
+			renderColumnWrite( keyBinding.forAssignment() );
 		}
 		for ( int i = 0; i < valueBindings.size(); i++ ) {
 			appendSql( ", " );
@@ -158,9 +155,7 @@ public class SqlAstTranslatorWithUpsert<T extends JdbcOperation> extends Abstrac
 			if ( i > 0 ) {
 				appendSql( " and " );
 			}
-			keyBinding.getColumnReference().appendReadExpression( this, "t" );
-			appendSql( "=" );
-			keyBinding.getColumnReference().appendReadExpression( this, "s" );
+			renderMergeKeyComparison( keyBinding.getColumnReference() );
 		}
 		// todo : optimistic locks?
 
@@ -171,7 +166,7 @@ public class SqlAstTranslatorWithUpsert<T extends JdbcOperation> extends Abstrac
 		final List<ColumnValueBinding> valueBindings = optionalTableUpdate.getValueBindings();
 		final List<ColumnValueBinding> keyBindings = optionalTableUpdate.getKeyBindings();
 
-		final StringBuilder valuesList = new StringBuilder();
+		final var valuesList = new StringBuilderSqlAppender();
 
 		appendSql( "when not matched then insert (" );
 		for ( int i = 0; i < keyBindings.size(); i++ ) {
@@ -181,7 +176,7 @@ public class SqlAstTranslatorWithUpsert<T extends JdbcOperation> extends Abstrac
 			}
 			final ColumnValueBinding keyBinding = keyBindings.get( i );
 			appendSql( keyBinding.getColumnReference().getColumnExpression() );
-			keyBinding.getColumnReference().appendReadExpression( "s", valuesList::append );
+			keyBinding.getColumnReference().appendColumnForWrite( valuesList, "s" );
 		}
 		for ( int i = 0; i < valueBindings.size(); i++ ) {
 			final ColumnValueBinding valueBinding = valueBindings.get( i );
@@ -189,7 +184,7 @@ public class SqlAstTranslatorWithUpsert<T extends JdbcOperation> extends Abstrac
 				appendSql( ", " );
 				valuesList.append( ", " );
 				appendSql( valueBinding.getColumnReference().getColumnExpression() );
-				valueBinding.getColumnReference().appendReadExpression( "s", valuesList::append );
+				valueBinding.getColumnReference().appendColumnForWrite( valuesList, "s" );
 			}
 		}
 
@@ -216,7 +211,7 @@ public class SqlAstTranslatorWithUpsert<T extends JdbcOperation> extends Abstrac
 					}
 					binding.getColumnReference().appendColumnForWrite( this, "t" );
 					appendSql( "=" );
-					binding.getColumnReference().appendColumnForWrite( this, "s" );
+					renderMergeUpdateValue( binding, "t", "s" );
 				}
 			}
 			renderMatchedWhere( optimisticLockBindings );
@@ -235,8 +230,7 @@ public class SqlAstTranslatorWithUpsert<T extends JdbcOperation> extends Abstrac
 					continue;
 				}
 				binding.getColumnReference().appendColumnForWrite( this, "t" );
-				appendSql("=");
-				binding.getValueExpression().accept( this );
+				renderRestrictionValue( binding );
 			}
 		}
 	}

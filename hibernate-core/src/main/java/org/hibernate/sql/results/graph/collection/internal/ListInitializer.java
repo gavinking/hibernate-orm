@@ -32,7 +32,8 @@ public class ListInitializer extends AbstractImmediateCollectionInitializer<Abst
 	private final DomainResultAssembler<Integer> listIndexAssembler;
 	private final DomainResultAssembler<?> elementAssembler;
 
-	private final int listIndexBase;
+	// the base to subtract from an index which is read as stored
+	private final int indexBase;
 
 	public ListInitializer(
 			NavigablePath navigablePath,
@@ -45,7 +46,8 @@ public class ListInitializer extends AbstractImmediateCollectionInitializer<Abst
 			FetchOptions fetchOptions,
 			AssemblerCreationState creationState,
 			Fetch listIndexFetch,
-			Fetch elementFetch) {
+			Fetch elementFetch,
+			int indexBase) {
 		super(
 				navigablePath,
 				attributeMapping,
@@ -59,7 +61,7 @@ public class ListInitializer extends AbstractImmediateCollectionInitializer<Abst
 		//noinspection unchecked
 		listIndexAssembler = (DomainResultAssembler<Integer>) listIndexFetch.createAssembler( this, creationState );
 		elementAssembler = elementFetch.createAssembler( this, creationState );
-		listIndexBase = attributeMapping.getIndexMetadata().getListIndexBase();
+		this.indexBase = indexBase;
 	}
 
 	@Override
@@ -79,21 +81,18 @@ public class ListInitializer extends AbstractImmediateCollectionInitializer<Abst
 	@Override
 	protected void readCollectionRow(ImmediateCollectionInitializerData data, List<Object> loadingState) {
 		final var rowProcessingState = data.getRowProcessingState();
-		final Integer indexValue = listIndexAssembler.assemble( rowProcessingState );
-		if ( indexValue == null ) {
+		final Integer index = listIndexAssembler.assemble( rowProcessingState );
+		if ( index == null ) {
 			throw new HibernateException( "Illegal null value for list index encountered while reading: "
 					+ getCollectionAttributeMapping().getNavigableRole() );
 		}
 		final Object element = elementAssembler.assemble( rowProcessingState );
 		if ( element != null ) {
-			int index = indexValue;
-			if ( listIndexBase != 0 ) {
-				index -= listIndexBase;
-			}
-			for ( int i = loadingState.size(); i <= index; ++i ) {
+			final int position = index - indexBase;
+			for ( int i = loadingState.size(); i <= position; ++i ) {
 				loadingState.add( i, null );
 			}
-			loadingState.set( index, element );
+			loadingState.set( position, element );
 		}
 		// else if the element is null, then NotFoundAction must be IGNORE
 	}
@@ -118,13 +117,9 @@ public class ListInitializer extends AbstractImmediateCollectionInitializer<Abst
 			final var rowProcessingState = data.getRowProcessingState();
 			final Integer index = listIndexAssembler.assemble( rowProcessingState );
 			if ( index != null ) {
-				int i = index;
 				final var list = getCollectionInstance( data );
 				assert list != null;
-				if ( listIndexBase != 0 ) {
-					i -= listIndexBase;
-				}
-				initializer.resolveInstance( list.get( i ), rowProcessingState );
+				initializer.resolveInstance( list.get( index - indexBase ), rowProcessingState );
 			}
 		}
 	}

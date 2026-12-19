@@ -5,6 +5,7 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.hibernate.engine.jdbc.Size;
 import org.hibernate.metamodel.mapping.internal.MutableSelectableMapping;
+import org.hibernate.metamodel.mapping.transform.spi.ColumnValueTransformer;
 
 import java.util.function.BiConsumer;
 import java.util.function.IntFunction;
@@ -36,7 +37,6 @@ public interface SelectableConsumer {
 	 * The expectation here is for the following details to be available:<ul>
 	 *     <li>{@link SelectableMapping#getContainingTableExpression()}</li>
 	 *     <li>{@link SelectableMapping#getSelectionExpression()} (the column name)</li>
-	 *     <li>{@link SelectableMapping#getWriteExpression()}</li>
 	 *     <li>{@link SelectableMapping#getJdbcMapping()}</li>
 	 * </ul>
 	 */
@@ -57,7 +57,6 @@ public interface SelectableConsumer {
 	 * The expectation here is for the following details to be available:<ul>
 	 *     <li>{@link SelectableMapping#getContainingTableExpression()}</li>
 	 *     <li>{@link SelectableMapping#getSelectionExpression()} (the column name)</li>
-	 *     <li>{@link SelectableMapping#getWriteExpression()}</li>
 	 *     <li>{@link SelectableMapping#getJdbcMapping()}</li>
 	 * </ul>
 	 */
@@ -94,31 +93,16 @@ public interface SelectableConsumer {
 				return columnNames[index];
 			}
 
-			@Override
-			public @Nullable String getCustomReadExpression() {
-				return null;
-			}
-
-			@Override
-			public @Nullable String getCustomWriteExpression() {
-				return null;
-			}
-
 			@Nonnull
 			private SelectableMapping getDelegate() {
 				return delegate.getSelectable( index );
 			}
 
-			@Nonnull
+			// Inherit the transformation, but let the selectable name and path
+			// reflect the actual key column of this table.
 			@Override
-			public String getSelectableName() {
-				return getDelegate().getSelectableName();
-			}
-
-			@Nonnull
-			@Override
-			public SelectablePath getSelectablePath() {
-				return getDelegate().getSelectablePath();
+			public @Nullable ColumnValueTransformer getValueTransformer() {
+				return getDelegate().getValueTransformer();
 			}
 
 			@Override
@@ -216,16 +200,6 @@ public interface SelectableConsumer {
 			@Override
 			public String getSelectionExpression() {
 				return columnNames[index];
-			}
-
-			@Override
-			public @Nullable String getCustomReadExpression() {
-				return null;
-			}
-
-			@Override
-			public @Nullable String getCustomWriteExpression() {
-				return null;
 			}
 
 			@Override

@@ -3,7 +3,7 @@ package org.hibernate.orm.test.hql;
 import jakarta.persistence.NamedNativeStatement;
 import junit.framework.AssertionFailedError;
 import org.hibernate.QueryException;
-import org.hibernate.community.dialect.InformixDialect;
+import org.hibernate.cfg.MappingSettings;
 import org.hibernate.dialect.AbstractTransactSQLDialect;
 import org.hibernate.dialect.CockroachDialect;
 import org.hibernate.dialect.H2Dialect;
@@ -16,6 +16,7 @@ import org.hibernate.persister.entity.EntityPersister;
 import org.hibernate.testing.orm.junit.DialectFeatureChecks;
 import org.hibernate.testing.orm.junit.DomainModel;
 import org.hibernate.testing.orm.junit.FailureExpected;
+import org.hibernate.testing.orm.junit.Jira;
 import org.hibernate.testing.orm.junit.JiraKey;
 import org.hibernate.testing.orm.junit.RequiresDialectFeature;
 import org.hibernate.testing.orm.junit.ServiceRegistry;
@@ -48,20 +49,23 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * @author Steve Ebersole
  */
 @SuppressWarnings("JUnitMalformedDeclaration")
-@ServiceRegistry(settings = @Setting(name=DEFAULT_LIST_SEMANTICS, value = "bag"))
+@ServiceRegistry(settings = {
+		@Setting(name=DEFAULT_LIST_SEMANTICS, value = "bag"),
+		@Setting(name = MappingSettings.JAVA_SERIALIZATION, value = "allow")
+})
 @DomainModel(
 		annotatedClasses = { Farm.class, Crop.class, BulkManipulationTest.Queries.class },
 		xmlMappings = {
-				"org/hibernate/orm/test/hql/Animal.hbm.xml",
-				"org/hibernate/orm/test/hql/Vehicle.hbm.xml",
-				"org/hibernate/orm/test/hql/KeyManyToOneEntity.hbm.xml",
-				"org/hibernate/orm/test/hql/Versions.hbm.xml",
-				"org/hibernate/orm/test/hql/FooBarCopy.hbm.xml",
-				"org/hibernate/orm/test/hql/EntityWithCrazyCompositeKey.hbm.xml",
-				"org/hibernate/orm/test/hql/SimpleEntityWithAssociation.hbm.xml",
-				"org/hibernate/orm/test/hql/BooleanLiteralEntity.hbm.xml",
-				"org/hibernate/orm/test/hql/CompositeIdEntity.hbm.xml",
-				"/org/hibernate/orm/test/legacy/Multi.hbm.xml"
+				"org/hibernate/orm/test/hql/Animal.orm.xml",
+				"org/hibernate/orm/test/hql/Vehicle.orm.xml",
+				"org/hibernate/orm/test/hql/KeyManyToOneEntity.orm.xml",
+				"org/hibernate/orm/test/hql/Versions.orm.xml",
+				"org/hibernate/orm/test/hql/FooBarCopy.orm.xml",
+				"org/hibernate/orm/test/hql/EntityWithCrazyCompositeKey.orm.xml",
+				"org/hibernate/orm/test/hql/SimpleEntityWithAssociation.orm.xml",
+				"org/hibernate/orm/test/hql/BooleanLiteralEntity.orm.xml",
+				"org/hibernate/orm/test/hql/CompositeIdEntity.orm.xml",
+				"/org/hibernate/orm/test/legacy/Multi.orm.xml"
 		}
 )
 @SessionFactory
@@ -245,8 +249,6 @@ public class BulkManipulationTest {
 
 	@Test
 	@JiraKey( value = "HHH-15161")
-	@SkipForDialect(dialectClass = InformixDialect.class,
-			reason = "Informix does not allow 'union' in 'insert select'")
 	public void testInsertWithNullParamValueSetOperation(SessionFactoryScope  factoryScope) {
 		TestData data = new TestData();
 		data.prepare( factoryScope );
@@ -391,8 +393,7 @@ public class BulkManipulationTest {
 	@Test
 	@RequiresDialectFeature( feature = DialectFeatureChecks.SupportsTemporaryTableIdentity.class,
 			comment = "The use of the native generator leads to using identity which also needs to be supported on temporary tables")
-	@SkipForDialect( dialectClass = CockroachDialect.class,
-			reason = "See https://hibernate.atlassian.net/browse/HHH-19332")
+	@Jira("https://hibernate.atlassian.net/browse/HHH-19332")
 	public void testInsertWithManyToOne(SessionFactoryScope factoryScope) {
 		// Make sure the env supports bulk inserts with generated ids...
 		Assumptions.assumeTrue( supportsBulkInsertIdGeneration( Animal.class, factoryScope ),
@@ -438,15 +439,19 @@ public class BulkManipulationTest {
 			reason = "T-SQL complains IDENTITY_INSERT is off when a value for an identity column is provided")
 	@RequiresDialectFeature(feature = DialectFeatureChecks.SupportsTemporaryTableIdentity.class,
 			comment = "The use of the native generator leads to using identity which also needs to be supported on temporary tables")
+	@Jira("https://hibernate.atlassian.net/browse/HHH-21501")
 	public void testInsertIntoSuperclassPropertiesFails(SessionFactoryScope factoryScope) {
 		TestData data = new TestData();
 		data.prepare( factoryScope );
 
 		factoryScope.inTransaction( (session) -> {
 			session.createMutationQuery( "insert into Human (id, bodyWeight, heightInches) select id * 10, bodyWeight, 180D from Cat" ).executeUpdate();
-			List<Number> list = session.createNativeQuery( "select height_centimeters from Human" ).getResultList();
-			assertEquals( 1, list.size() );
-			assertEquals( 180, list.get( 0 ).doubleValue(), 0.01 );
+			final var centimeters = session.createNativeQuery( "select height_centimeters from Human", Double.class )
+					.getSingleResult();
+			final var inches = session.createSelectionQuery( "select heightInches from Human", Double.class )
+					.getSingleResult();
+			assertEquals( 180 * 2.54, centimeters, 0.01 );
+			assertEquals( 180, inches, 0.01 );
 		} );
 
 		data.cleanup();
@@ -583,8 +588,7 @@ public class BulkManipulationTest {
 	@Test
 	@RequiresDialectFeature(feature = DialectFeatureChecks.SupportsTemporaryTableIdentity.class,
 			comment = "The use of the native generator leads to using identity which also needs to be supported on temporary tables")
-	@SkipForDialect(dialectClass = CockroachDialect.class,
-			reason = "See https://hibernate.atlassian.net/browse/HHH-19332")
+	@Jira("https://hibernate.atlassian.net/browse/HHH-19332")
 	public void testInsertWithSelectListUsingJoins(SessionFactoryScope factoryScope) {
 		// Make sure the env supports bulk inserts with generated ids...
 		Assumptions.assumeTrue( supportsBulkInsertIdGeneration( Animal.class, factoryScope ),

@@ -7,6 +7,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
 import jakarta.annotation.Nullable;
+import org.hibernate.MappingException;
 import org.hibernate.cache.MutableCacheKeyBuilder;
 import org.hibernate.engine.FetchStyle;
 import org.hibernate.engine.FetchTiming;
@@ -14,6 +15,8 @@ import org.hibernate.engine.internal.UnsavedValueFactory;
 import org.hibernate.engine.spi.IdentifierValue;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
 import org.hibernate.engine.spi.SharedSessionContractImplementor;
+import org.hibernate.metamodel.mapping.transform.internal.SqlColumnTransformer;
+import org.hibernate.metamodel.mapping.transform.spi.ColumnValueTransformer;
 import org.hibernate.spi.IndexedConsumer;
 import org.hibernate.metamodel.mapping.BasicEntityIdentifierMapping;
 import org.hibernate.metamodel.mapping.EntityIdentifierMapping;
@@ -59,6 +62,7 @@ public class BasicEntityIdentifierMappingImpl implements BasicEntityIdentifierMa
 
 	private final String rootTable;
 	private final String pkColumnName;
+	private final @Nullable ColumnValueTransformer valueTransformer;
 	private final @Nullable Long length;
 	private final @Nullable Integer arrayLength;
 	private final @Nullable Integer precision;
@@ -107,6 +111,13 @@ public class BasicEntityIdentifierMappingImpl implements BasicEntityIdentifierMa
 
 		idRole = entityPersister.getNavigableRole().append( EntityIdentifierMapping.ID_ROLE_NAME );
 		sessionFactory = creationProcess.getCreationContext().getSessionFactory();
+		final var transformer = bootEntityDescriptor.getIdentifier().getSelectables().get( 0 )
+				.getValueTransformer( sessionFactory );
+		valueTransformer = transformer == null ? null : SqlColumnTransformer.forIdentifier( transformer );
+		if ( valueTransformer != null && entityPersister.isIdentifierAssignedByInsert() ) {
+			throw new MappingException( "Identifier '" + entityPersister.getEntityName() + "." + attributeName
+					+ "' is generated on execution and may not use '@ColumnTransformer'" );
+		}
 
 		unsavedStrategy = UnsavedValueFactory.getUnsavedIdentifierValue(
 				bootEntityDescriptor.getIdentifier(),
@@ -299,6 +310,11 @@ public class BasicEntityIdentifierMappingImpl implements BasicEntityIdentifierMa
 	}
 
 	@Override
+	public @Nullable ColumnValueTransformer getValueTransformer() {
+		return valueTransformer;
+	}
+
+	@Override
 	public boolean isFormula() {
 		return false;
 	}
@@ -326,16 +342,6 @@ public class BasicEntityIdentifierMappingImpl implements BasicEntityIdentifierMa
 	@Override
 	public boolean hasPartitionedSelectionMapping() {
 		return false;
-	}
-
-	@Override
-	public @Nullable String getCustomReadExpression() {
-		return null;
-	}
-
-	@Override
-	public @Nullable String getCustomWriteExpression() {
-		return null;
 	}
 
 	@Override

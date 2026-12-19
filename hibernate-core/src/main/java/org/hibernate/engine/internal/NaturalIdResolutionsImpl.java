@@ -5,6 +5,7 @@ import jakarta.annotation.Nullable;
 import org.hibernate.AssertionFailure;
 import org.hibernate.cache.spi.access.NaturalIdDataAccess;
 import org.hibernate.engine.spi.CachedNaturalIdValueSource;
+import org.hibernate.engine.spi.EntityKey;
 import org.hibernate.engine.spi.NaturalIdResolutions;
 import org.hibernate.engine.spi.PersistenceContext;
 import org.hibernate.engine.spi.Resolution;
@@ -26,6 +27,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import static java.util.Collections.emptyList;
 import static java.util.Collections.unmodifiableCollection;
 import static org.hibernate.engine.internal.CacheHelper.fromSharedCache;
+import static org.hibernate.engine.internal.CacheHelper.readsHistory;
 import static org.hibernate.engine.internal.NaturalIdLogging.NATURAL_ID_LOGGER;
 
 public class NaturalIdResolutionsImpl implements NaturalIdResolutions, Serializable {
@@ -67,6 +69,21 @@ public class NaturalIdResolutionsImpl implements NaturalIdResolutions, Serializa
 
 	@Override
 	public void cacheResolutionFromLoad(Object id, Object naturalId, EntityMappingType entityDescriptor) {
+		cacheResolutionFromLoad( id, naturalId, entityDescriptor, readsHistory( session(), entityDescriptor.getEntityPersister() ) );
+	}
+
+	@Override
+	public void cacheResolutionFromLoad(EntityKey entityKey, Object naturalId) {
+		cacheResolutionFromLoad( entityKey.getIdentifier(), naturalId, entityKey.getPersister(), entityKey.isTemporal() );
+	}
+
+	private void cacheResolutionFromLoad(Object id, Object naturalId, EntityMappingType entityDescriptor, boolean historical) {
+		if ( historical && session().getLoadQueryInfluencers().isAllChangesetsSession() ) {
+			// In an all-changesets session a lookup by natural id reads current state, so the
+			// natural id of a snapshot, which may since belong to another entity, does not
+			// resolve to it, and must not keep the resolution of current state out of the cache
+			return;
+		}
 		if ( NATURAL_ID_LOGGER.isTraceEnabled() ) {
 			NATURAL_ID_LOGGER.cachingNaturalIdResolutionFromLoad(
 					entityDescriptor.getEntityName(),
@@ -81,7 +98,7 @@ public class NaturalIdResolutionsImpl implements NaturalIdResolutions, Serializa
 			// the second comes from the entity loading. In this condition, we want to avoid the multiple
 			// 'put' stats incrementing.
 			final boolean justAddedLocally = cacheResolution( id, naturalId, entityDescriptor );
-			if ( justAddedLocally && naturalIdMapping.getCacheAccess() != null ) {
+			if ( justAddedLocally && !historical && naturalIdMapping.getCacheAccess() != null ) {
 				final var persister = locatePersisterForKey( entityDescriptor.getEntityPersister() );
 				manageSharedResolution( persister, id, naturalId, (Object) null, CachedNaturalIdValueSource.LOAD );
 			}
@@ -216,7 +233,8 @@ public class NaturalIdResolutionsImpl implements NaturalIdResolutions, Serializa
 			EntityMappingType entityDescriptor,
 			CachedNaturalIdValueSource source) {
 		final var naturalIdMapping = entityDescriptor.getNaturalIdMapping();
-		if ( naturalIdMapping != null && naturalIdMapping.getCacheAccess() != null ) {
+		if ( naturalIdMapping != null && naturalIdMapping.getCacheAccess() != null
+				&& ( source != CachedNaturalIdValueSource.LOAD || !readsHistory( session(), entityDescriptor.getEntityPersister() ) ) ) {
 			manageSharedResolution(
 					entityDescriptor.getEntityPersister(),
 					id,
@@ -233,14 +251,15 @@ public class NaturalIdResolutionsImpl implements NaturalIdResolutions, Serializa
 			Object naturalIdValues,
 			Object previousNaturalIdValues,
 			CachedNaturalIdValueSource source) {
-		if ( session().isRootTenant() ) {
+		final var session = session();
+		if ( session.isRootTenant() ) {
 			return;
 		}
 		final var cacheAccess = persister.getNaturalIdMapping().getCacheAccess();
 		if ( cacheAccess != null ) {
 			final var rootEntityDescriptor = persister.getRootEntityDescriptor();
 			final var rootEntityPersister = rootEntityDescriptor.getEntityPersister();
-			final Object cacheKey = cacheAccess.generateCacheKey( naturalIdValues, rootEntityPersister, session() );
+			final Object cacheKey = cacheAccess.generateCacheKey( naturalIdValues, rootEntityPersister, session );
 			switch ( source ) {
 				case LOAD:
 					cacheFromLoad(
@@ -455,37 +474,26 @@ public class NaturalIdResolutionsImpl implements NaturalIdResolutions, Serializa
 		if ( naturalIdMapping != null ) {
 			final var cacheAccess = naturalIdMapping.getCacheAccess();
 			if ( cacheAccess != null ) {
-				//TODO: Couple of things wrong here:
-				//		1) should be using access strategy, not plain evict
-				//		2) should prefer session-cached values, if any
-				//		   (requires interaction from removeLocalNaturalIdCrossReference)
-
+				//TODO: should prefer session-cached values, if any
+				//		(requires interaction from removeLocalNaturalIdCrossReference)
 				final var session = session();
 				final var persister = locatePersisterForKey( entityDescriptor.getEntityPersister() );
-				final Object naturalIdCacheKey = cacheAccess.generateCacheKey( naturalId, persister, session );
-				if ( delayToAfterTransactionCompletion ) {
-					session.asEventSource().getActionQueue().registerCallback(
-							(success, sess) -> {
-								if ( success ) {
-									cacheAccess.evict( naturalIdCacheKey );
-								}
-							}
-					);
+				final Object cacheKey = cacheAccess.generateCacheKey( naturalId, persister, session );
+				// Whether or not the removal is delayed, the resolution stays locked
+				// until the transaction completes, so that a transaction which read
+				// the row earlier cannot put it back.
+				final var lock = cacheAccess.lockItem( session, cacheKey, null );
+				cacheAccess.remove( session, cacheKey );
+				if ( session.isTransactionInProgress() ) {
+					session.getTransactionCompletionCallbacks()
+							.registerCallback( (success, completing) ->
+									cacheAccess.unlockItem( completing, cacheKey, lock ) );
 				}
 				else {
-					cacheAccess.evict( naturalIdCacheKey );
+					cacheAccess.unlockItem( session, cacheKey, lock );
 				}
-
-//				if ( sessionCachedNaturalIdValues != null
-//				     && !Arrays.equals( sessionCachedNaturalIdValues, deletedNaturalIdValues ) ) {
-//					final NaturalIdCacheKey sessionNaturalIdCacheKey =
-//							new NaturalIdCacheKey( sessionCachedNaturalIdValues, persister, session );
-//					cacheAccess.evict( sessionNaturalIdCacheKey );
-//				}
 			}
-
 		}
-
 	}
 
 	@Override
@@ -605,7 +613,7 @@ public class NaturalIdResolutionsImpl implements NaturalIdResolutions, Serializa
 		}
 
 		// Session cache miss, see if second-level caching is enabled
-		if ( !persister.hasNaturalIdCache() ) {
+		if ( !persister.hasNaturalIdCache() || readsHistory( session(), persister ) ) {
 			return null;
 		}
 		else {

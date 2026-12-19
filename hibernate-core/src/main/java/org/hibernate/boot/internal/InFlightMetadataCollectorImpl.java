@@ -1,5 +1,7 @@
 package org.hibernate.boot.internal;
 
+import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import jakarta.persistence.AttributeConverter;
 import jakarta.persistence.MapsId;
 import org.hibernate.AnnotationException;
@@ -55,13 +57,16 @@ import org.hibernate.boot.spi.MetadataBuildingOptions;
 import org.hibernate.boot.spi.NaturalIdUniqueKeyBinder;
 import org.hibernate.boot.spi.PropertyData;
 import org.hibernate.boot.spi.SecondPass;
+import org.hibernate.cfg.JavaSerializationHandling;
 import org.hibernate.cfg.JpaComplianceSettings;
+import org.hibernate.cfg.MappingSettings;
 import org.hibernate.dialect.Dialect;
 import org.hibernate.engine.config.spi.ConfigurationService;
 import org.hibernate.engine.config.spi.StandardConverters;
 import org.hibernate.engine.spi.FilterDefinition;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
 import org.hibernate.jpa.boot.spi.PersistenceUnitCallbackDefinition;
+import org.hibernate.mapping.BasicValue;
 import org.hibernate.mapping.Collection;
 import org.hibernate.mapping.Column;
 import org.hibernate.mapping.Component;
@@ -139,6 +144,7 @@ public class InFlightMetadataCollectorImpl
 	private final UUID uuid;
 
 	private final Map<String,PersistentClass> entityBindingMap = new HashMap<>();
+	private final Map<String,PersistentClass> entityBindingMapByJpaName = new HashMap<>();
 	private final List<Component> composites = new ArrayList<>();
 	private final Map<Class<?>, Component> genericComponentsMap = new HashMap<>();
 	private final Map<ClassDetails, List<ClassDetails>> embeddableSubtypes = new HashMap<>();
@@ -164,6 +170,7 @@ public class InFlightMetadataCollectorImpl
 	private final Map<String, SqmFunctionDescriptor> sqlFunctionMap;
 
 	final ConfigurationService configurationService;
+	private final SerializedValueCollector serializedValues;
 
 	// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 	// All the annotation-processing-specific state :(
@@ -199,6 +206,10 @@ public class InFlightMetadataCollectorImpl
 				.forEach( getDatabase()::addAuxiliaryDatabaseObject );
 
 		configurationService = bootstrapContext.getConfigurationService();
+
+		serializedValues = new SerializedValueCollector(
+				JavaSerializationHandling.interpret(
+						configurationService.getSettings().get( MappingSettings.JAVA_SERIALIZATION ) ) );
 	}
 
 	private Dialect getDialect() {
@@ -206,6 +217,7 @@ public class InFlightMetadataCollectorImpl
 	}
 
 	@Override
+	@Nullable
 	public UUID getUUID() {
 		return null;
 	}
@@ -241,6 +253,7 @@ public class InFlightMetadataCollectorImpl
 	}
 
 	@Override
+	@Nonnull
 	public Database getDatabase() {
 		// important to delay this instantiation until as late as possible.
 		if ( database == null ) {
@@ -261,11 +274,13 @@ public class InFlightMetadataCollectorImpl
 	}
 
 	@Override
+	@Nonnull
 	public Map<String, SqmFunctionDescriptor> getSqlFunctionMap() {
 		return sqlFunctionMap;
 	}
 
 	@Override
+	@Nonnull
 	public Set<String> getContributors() {
 		throw new UnsupportedOperationException();
 	}
@@ -337,6 +352,7 @@ public class InFlightMetadataCollectorImpl
 	}
 
 	@Override
+	@Nonnull
 	public SessionFactoryBuilder getSessionFactoryBuilder() {
 		throw new UnsupportedOperationException(
 				"""
@@ -347,6 +363,7 @@ public class InFlightMetadataCollectorImpl
 	}
 
 	@Override
+	@Nonnull
 	public SessionFactoryImplementor buildSessionFactory() {
 		throw new UnsupportedOperationException(
 				"""
@@ -360,6 +377,7 @@ public class InFlightMetadataCollectorImpl
 	// Entity handling
 
 	@Override
+	@Nonnull
 	public java.util.Collection<PersistentClass> getEntityBindings() {
 		return entityBindingMap.values();
 	}
@@ -370,7 +388,8 @@ public class InFlightMetadataCollectorImpl
 	}
 
 	@Override
-	public PersistentClass getEntityBinding(String entityName) {
+	@Nullable
+	public PersistentClass getEntityBinding(@Nonnull String entityName) {
 		return entityBindingMap.get( entityName );
 	}
 
@@ -382,34 +401,36 @@ public class InFlightMetadataCollectorImpl
 			throw new DuplicateMappingException( DuplicateMappingException.Type.ENTITY, entityName );
 		}
 
-		for ( var existingPersistentClass : entityBindingMap.values() ) {
-			if ( existingPersistentClass.getJpaEntityName().equals( jpaEntityName ) ) {
-				throw new DuplicateMappingException(
-						String.format(
-								"Entity classes [%s] and [%s] share the entity name '%s' (entity names must be distinct)",
-								existingPersistentClass.getClassName(),
-								persistentClass.getClassName(),
-								jpaEntityName
-						),
-						DuplicateMappingException.Type.ENTITY,
-						jpaEntityName
-				);
-			}
+		final var existingPersistentClass = entityBindingMapByJpaName.get( jpaEntityName );
+		if ( existingPersistentClass != null ) {
+			throw new DuplicateMappingException(
+					String.format(
+							"Entity classes [%s] and [%s] share the entity name '%s' (entity names must be distinct)",
+							existingPersistentClass.getClassName(),
+							persistentClass.getClassName(),
+							jpaEntityName
+					),
+					DuplicateMappingException.Type.ENTITY,
+					jpaEntityName
+			);
 		}
 
 		entityBindingMap.put( entityName, persistentClass );
+		entityBindingMapByJpaName.put( jpaEntityName, persistentClass );
 	}
 
 	// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 	// Collection handling
 
 	@Override
+	@Nonnull
 	public java.util.Collection<Collection> getCollectionBindings() {
 		return collectionBindingMap.values();
 	}
 
 	@Override
-	public Collection getCollectionBinding(String role) {
+	@Nullable
+	public Collection getCollectionBinding(@Nonnull String role) {
 		return collectionBindingMap.get( role );
 	}
 
@@ -433,7 +454,8 @@ public class InFlightMetadataCollectorImpl
 	}
 
 	@Override
-	public TypeDefinition getTypeDefinition(String registrationKey) {
+	@Nullable
+	public TypeDefinition getTypeDefinition(@Nonnull String registrationKey) {
 		return typeDefRegistry.resolve( registrationKey );
 	}
 
@@ -570,12 +592,14 @@ public class InFlightMetadataCollectorImpl
 	// filter definitions
 
 	@Override
+	@Nonnull
 	public Map<String, FilterDefinition> getFilterDefinitions() {
 		return filterDefinitionMap;
 	}
 
 	@Override
-	public FilterDefinition getFilterDefinition(String name) {
+	@Nullable
+	public FilterDefinition getFilterDefinition(@Nonnull String name) {
 		return filterDefinitionMap.get( name );
 	}
 
@@ -592,12 +616,14 @@ public class InFlightMetadataCollectorImpl
 	// fetch profiles
 
 	@Override
+	@Nonnull
 	public java.util.Collection<FetchProfile> getFetchProfiles() {
 		return fetchProfileMap.values();
 	}
 
 	@Override
-	public FetchProfile getFetchProfile(String name) {
+	@Nullable
+	public FetchProfile getFetchProfile(@Nonnull String name) {
 		return fetchProfileMap.get( name );
 	}
 
@@ -617,7 +643,8 @@ public class InFlightMetadataCollectorImpl
 	// identifier generators
 
 	@Override
-	public IdentifierGeneratorDefinition getIdentifierGenerator(String name) {
+	@Nullable
+	public IdentifierGeneratorDefinition getIdentifierGenerator(@Nonnull String name) {
 		if ( name == null ) {
 			throw new IllegalArgumentException( "null is not a valid generator name" );
 		}
@@ -625,6 +652,7 @@ public class InFlightMetadataCollectorImpl
 	}
 
 	@Override
+	@Nonnull
 	public java.util.Collection<Table> collectTableMappings() {
 		final ArrayList<Table> tables = new ArrayList<>();
 		for ( Namespace namespace : getDatabase().getNamespaces() ) {
@@ -668,11 +696,13 @@ public class InFlightMetadataCollectorImpl
 	// Named EntityGraph handling
 
 	@Override
-	public NamedEntityGraphDefinition getNamedEntityGraph(String name) {
+	@Nullable
+	public NamedEntityGraphDefinition getNamedEntityGraph(@Nonnull String name) {
 		return namedEntityGraphMap.get( name );
 	}
 
 	@Override
+	@Nonnull
 	public Map<String, NamedEntityGraphDefinition> getNamedEntityGraphs() {
 		return namedEntityGraphMap;
 	}
@@ -690,7 +720,8 @@ public class InFlightMetadataCollectorImpl
 	// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 	// Named query handling
 
-	public NamedHqlQueryDefinition<?> getNamedHqlQueryMapping(String name) {
+	@Nullable
+	public NamedHqlQueryDefinition<?> getNamedHqlQueryMapping(@Nonnull String name) {
 		if ( name == null ) {
 			throw new IllegalArgumentException( "null is not a valid query name" );
 		}
@@ -698,7 +729,7 @@ public class InFlightMetadataCollectorImpl
 	}
 
 	@Override
-	public void visitNamedHqlQueryDefinitions(Consumer<NamedHqlQueryDefinition<?>> definitionConsumer) {
+	public void visitNamedHqlQueryDefinitions(@Nonnull Consumer<NamedHqlQueryDefinition<?>> definitionConsumer) {
 		namedQueryMap.values().forEach( definitionConsumer );
 	}
 
@@ -736,12 +767,13 @@ public class InFlightMetadataCollectorImpl
 	// Named native-query handling
 
 	@Override
-	public NamedNativeQueryDefinition<?> getNamedNativeQueryMapping(String name) {
+	@Nullable
+	public NamedNativeQueryDefinition<?> getNamedNativeQueryMapping(@Nonnull String name) {
 		return namedNativeQueryMap.get( name );
 	}
 
 	@Override
-	public void visitNamedNativeQueryDefinitions(Consumer<NamedNativeQueryDefinition<?>> definitionConsumer) {
+	public void visitNamedNativeQueryDefinitions(@Nonnull Consumer<NamedNativeQueryDefinition<?>> definitionConsumer) {
 		namedNativeQueryMap.values().forEach( definitionConsumer );
 	}
 
@@ -775,12 +807,13 @@ public class InFlightMetadataCollectorImpl
 
 
 	@Override
-	public NamedProcedureCallDefinition getNamedProcedureCallMapping(String name) {
+	@Nullable
+	public NamedProcedureCallDefinition getNamedProcedureCallMapping(@Nonnull String name) {
 		return namedProcedureCallMap.get( name );
 	}
 
 	@Override
-	public void visitNamedProcedureCallDefinition(Consumer<NamedProcedureCallDefinition> definitionConsumer) {
+	public void visitNamedProcedureCallDefinition(@Nonnull Consumer<NamedProcedureCallDefinition> definitionConsumer) {
 		namedProcedureCallMap.values().forEach( definitionConsumer );
 	}
 
@@ -811,12 +844,14 @@ public class InFlightMetadataCollectorImpl
 	// result-set mapping handling
 
 	@Override
-	public NamedResultSetMappingDescriptor getResultSetMapping(String name) {
+	@Nullable
+	public NamedResultSetMappingDescriptor getResultSetMapping(@Nonnull String name) {
 		return sqlResultSetMappingMap.get( name );
 	}
 
 	@Override
-	public void visitNamedResultSetMappingDefinition(Consumer<NamedResultSetMappingDescriptor> definitionConsumer) {
+	public void visitNamedResultSetMappingDefinition(
+			@Nonnull Consumer<NamedResultSetMappingDescriptor> definitionConsumer) {
 		sqlResultSetMappingMap.values().forEach( definitionConsumer );
 	}
 
@@ -864,6 +899,7 @@ public class InFlightMetadataCollectorImpl
 	// imports
 
 	@Override
+	@Nonnull
 	public Map<String,String> getImports() {
 		return imports;
 	}
@@ -1746,6 +1782,11 @@ public class InFlightMetadataCollectorImpl
 		}
 	}
 
+	@Override
+	public void registerSerializedValue(BasicValue value) {
+		serializedValues.register( value );
+	}
+
 	private void processValueResolvers(MetadataBuildingContext buildingContext) {
 		if ( valueResolvers != null ) {
 			while ( !valueResolvers.isEmpty() ) {
@@ -1996,6 +2037,7 @@ public class InFlightMetadataCollectorImpl
 		processExportableProducers();
 
 		try {
+			serializedValues.report( bootstrapContext.getTypeConfiguration() );
 			return new MetadataImpl(
 					uuid,
 					options,

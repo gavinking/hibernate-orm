@@ -226,11 +226,6 @@ public class DomainResultCreationStateImpl
 		return loadQueryInfluencers;
 	}
 
-	@Override
-	public boolean applyOnlyLoadByKeyFilters() {
-		return true;
-	}
-
 	// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 	// SqlAstProcessingState
 
@@ -436,6 +431,12 @@ public class DomainResultCreationStateImpl
 
 	private Function<Fetchable, FetchBuilder> currentFetchBuilderResolver() {
 		return fetchBuilderResolverStack.getCurrent();
+	}
+
+	@Override
+	public boolean isListIndexReadAsStored() {
+		// the query selects the order column itself
+		return true;
 	}
 
 	@Override

@@ -4,7 +4,6 @@ import java.util.Comparator;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
-import java.util.function.UnaryOperator;
 
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -29,6 +28,7 @@ import org.hibernate.metamodel.mapping.PluralAttributeMapping;
 import org.hibernate.metamodel.mapping.Restrictable;
 import org.hibernate.metamodel.model.domain.NavigableRole;
 import org.hibernate.metamodel.spi.RuntimeModelCreationContext;
+import org.hibernate.persister.collection.mutation.CollectionHistoryWriter;
 import org.hibernate.persister.collection.mutation.RowMutationOperations;
 import org.hibernate.persister.entity.EntityPersister;
 import org.hibernate.sql.ast.spi.creation.SqlAstCreationState;
@@ -145,6 +145,14 @@ public interface CollectionPersister extends Restrictable {
 	@Internal
 	RowMutationOperations getRowMutationOperations();
 
+	/// The writer of the history table of the collection table, if the
+	/// collection has revisions which are held in a separate history table.
+	@Nullable
+	@Internal
+	default CollectionHistoryWriter getHistoryWriter() {
+		return null;
+	}
+
 	@Internal
 	boolean isRowInsertEnabled();
 
@@ -158,10 +166,6 @@ public interface CollectionPersister extends Restrictable {
 	@Nonnull
 	@Internal
 	boolean[] getElementColumnIsSettable();
-
-	@Nonnull
-	@Internal
-	UnaryOperator<Object> getIndexIncrementer();
 
 	/**
 	 * Access to the collection's cache region

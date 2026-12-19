@@ -68,11 +68,11 @@ import org.hibernate.sql.ast.spi.query.select.SelectStatement;
 import org.hibernate.sql.ast.spi.query.select.SortSpecification;
 import org.hibernate.sql.ast.spi.query.update.Assignment;
 import org.hibernate.sql.ast.spi.query.update.UpdateStatement;
-import org.hibernate.sql.ast.spi.model.ColumnWriteFragment;
 import org.hibernate.sql.ast.spi.model.OptionalTableUpdate;
 import org.hibernate.sql.ast.spi.model.TableDeleteCustomSql;
 import org.hibernate.sql.ast.spi.model.TableDeleteStandard;
 import org.hibernate.sql.ast.spi.model.TableInsertCustomSql;
+import org.hibernate.sql.ast.spi.model.TableInsertSelect;
 import org.hibernate.sql.ast.spi.model.TableInsertStandard;
 import org.hibernate.sql.ast.spi.model.TableUpdateCustomSql;
 import org.hibernate.sql.ast.spi.model.TableUpdateStandard;
@@ -237,6 +237,8 @@ public interface SqlAstWalker {
 
 	void visitCustomTableInsert(TableInsertCustomSql tableInsert);
 
+	void visitTableInsertSelect(TableInsertSelect tableInsert);
+
 	void visitStandardTableDelete(TableDeleteStandard tableDelete);
 
 	void visitCustomTableDelete(TableDeleteCustomSql tableDelete);
@@ -246,6 +248,4 @@ public interface SqlAstWalker {
 	void visitOptionalTableUpdate(OptionalTableUpdate tableUpdate);
 
 	void visitCustomTableUpdate(TableUpdateCustomSql tableUpdate);
-
-	void visitColumnWriteFragment(ColumnWriteFragment columnWriteFragment);
 }

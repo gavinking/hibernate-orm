@@ -8,6 +8,7 @@ import jakarta.annotation.Nullable;
 import org.hibernate.engine.FetchStyle;
 import org.hibernate.engine.FetchTiming;
 import org.hibernate.engine.spi.SharedSessionContractImplementor;
+import org.hibernate.metamodel.mapping.transform.spi.ColumnValueTransformer;
 import org.hibernate.spi.IndexedConsumer;
 import org.hibernate.metamodel.mapping.AttributeMetadata;
 import org.hibernate.metamodel.mapping.BasicValuedModelPart;
@@ -48,8 +49,7 @@ public class BasicAttributeMapping
 	@Nullable private final Integer temporalPrecision;
 	private final SelectablePath selectablePath;
 	private final boolean isFormula;
-	private final @Nullable String customReadExpression;
-	private final @Nullable String customWriteExpression;
+	private final @Nullable ColumnValueTransformer valueTransformer;
 	private final @Nullable Long length;
 	private final @Nullable Integer arrayLength;
 	private final @Nullable Integer precision;
@@ -77,8 +77,7 @@ public class BasicAttributeMapping
 			String mappedColumnExpression,
 			@Nullable SelectablePath selectablePath,
 			boolean isFormula,
-			@Nullable String customReadExpression,
-			@Nullable String customWriteExpression,
+			@Nullable ColumnValueTransformer valueTransformer,
 			@Nullable Long length,
 			@Nullable Integer arrayLength,
 			@Nullable Integer precision,
@@ -122,8 +121,7 @@ public class BasicAttributeMapping
 		this.partitioned = partitioned;
 		this.jdbcMapping = jdbcMapping;
 		this.domainTypeDescriptor = jdbcMapping.getJavaTypeDescriptor();
-		this.customReadExpression = customReadExpression;
-		this.customWriteExpression = isFormula ? null : customWriteExpression;
+		this.valueTransformer = isFormula ? null : valueTransformer;
 		this.isLazy =
 				declaringType != null
 					&& navigableRole.getParent().getParent() == null
@@ -143,8 +141,13 @@ public class BasicAttributeMapping
 			SelectableMapping selectableMapping) {
 		String attributeName = null;
 		int stateArrayPosition = 0;
+		var transformer = selectableMapping.getValueTransformer();
 		AttributeMetadata attributeMetadata;
 		if ( original instanceof SingleAttributeIdentifierMapping mapping ) {
+			// A foreign key stores the same representation as the identifier it references.
+			if ( transformer == null && !selectableMapping.isFormula() ) {
+				transformer = original.getValueTransformer();
+			}
 			attributeName = mapping.getAttributeName();
 			attributeMetadata = new SimpleAttributeMetadata(
 					castNonNull( propertyAccess ),
@@ -176,8 +179,7 @@ public class BasicAttributeMapping
 				selectableMapping.getSelectionExpression(),
 				selectableMapping.getSelectablePath(),
 				selectableMapping.isFormula(),
-				selectableMapping.getCustomReadExpression(),
-				selectableMapping.getCustomWriteExpression(),
+				transformer,
 				selectableMapping.getLength(),
 				selectableMapping.getArrayLength(),
 				selectableMapping.getPrecision(),
@@ -265,19 +267,8 @@ public class BasicAttributeMapping
 	}
 
 	@Override
-	public @Nullable String getCustomReadExpression() {
-		return customReadExpression;
-	}
-
-	@Override
-	public @Nullable String getCustomWriteExpression() {
-		return customWriteExpression;
-	}
-
-	@Nullable
-	@Override
-	public String getWriteExpression() {
-		return customWriteExpression;
+	public @Nullable ColumnValueTransformer getValueTransformer() {
+		return valueTransformer;
 	}
 
 	@Override

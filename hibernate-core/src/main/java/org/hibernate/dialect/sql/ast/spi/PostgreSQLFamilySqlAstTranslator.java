@@ -5,6 +5,7 @@ import org.hibernate.jdbc.Expectation;
 import org.hibernate.sql.ast.spi.Statement;
 import org.hibernate.sql.ast.spi.model.ColumnValueBinding;
 import org.hibernate.sql.ast.spi.model.OptionalTableUpdate;
+import org.hibernate.sql.ast.spi.query.expression.Expression;
 import org.hibernate.sql.ast.spi.translation.Clause;
 import org.hibernate.sql.exec.spi.JdbcOperation;
 
@@ -23,6 +24,18 @@ public abstract class PostgreSQLFamilySqlAstTranslator<T extends JdbcOperation> 
 	}
 
 	@Override
+	protected void renderSelectExpression(Expression expression) {
+		// The driver may leave the type of a timestamp parameter unspecified.
+		if ( isInsertSelectParameter( expression )
+				&& expression.getExpressionType().getSingleJdbcMapping().getJdbcType().isTemporal() ) {
+			renderCasted( expression );
+		}
+		else {
+			super.renderSelectExpression( expression );
+		}
+	}
+
+	@Override
 	@SPI(IMPLEMENT)
 	protected void renderTableReferenceAlias(String alias, TableReferenceAliasContext context) {
 		if ( context == TableReferenceAliasContext.INSERT_TARGET ) {
@@ -36,6 +49,9 @@ public abstract class PostgreSQLFamilySqlAstTranslator<T extends JdbcOperation> 
 
 	@Override
 	protected Expectation expectation(OptionalTableUpdate optionalTableUpdate) {
+		if ( optionalTableUpdate.getMutatingTable().isOptional() ) {
+			return super.expectation( optionalTableUpdate );
+		}
 		return optionalTableUpdate.getValueBindings().stream()
 					.anyMatch( ColumnValueBinding::isAttributeUpdatable )
 				// Never need to retry the statement, since the on conflict clause can never fail due to concurrency
@@ -75,26 +91,22 @@ public abstract class PostgreSQLFamilySqlAstTranslator<T extends JdbcOperation> 
 				separator = ',';
 			}
 
-			getCurrentClauseStack().push( Clause.VALUES );
-			try {
+			withClause( Clause.VALUES, () -> {
 				appendSql( ") values " );
-				separator = '(';
+				char valueSeparator = '(';
 				for ( ColumnValueBinding valueBinding : optionalTableUpdate.getValueBindings() ) {
 					if ( valueBinding.isAttributeInsertable() ) {
-						appendSql( separator );
+						appendSql( valueSeparator );
 						valueBinding.getValueExpression().accept( this );
-						separator = ',';
+						valueSeparator = ',';
 					}
 				}
 				for ( ColumnValueBinding keyBinding : optionalTableUpdate.getKeyBindings() ) {
-					appendSql( separator );
-					keyBinding.getValueExpression().accept( this );
-					separator = ',';
+					appendSql( valueSeparator );
+					keyBinding.forAssignment().getValueExpression().accept( this );
+					valueSeparator = ',';
 				}
-			}
-			finally {
-				getCurrentClauseStack().pop();
-			}
+			} );
 
 			appendSql( ") on conflict " );
 			separator = '(';
@@ -115,8 +127,13 @@ public abstract class PostgreSQLFamilySqlAstTranslator<T extends JdbcOperation> 
 					if ( valueBinding.isAttributeUpdatable() ) {
 						appendSql( separator );
 						appendSql( valueBinding.getColumnReference().getColumnExpression() );
-						appendSql( "=excluded." );
-						appendSql( valueBinding.getColumnReference().getColumnExpression() );
+						appendSql( '=' );
+						if ( valueBinding.isAttributeInsertable() ) {
+							renderMergeUpdateValue( valueBinding, optionalTableUpdate.getTableName(), "excluded" );
+						}
+						else {
+							valueBinding.getValueExpression().accept( this );
+						}
 						separator = ',';
 					}
 				}
@@ -126,14 +143,12 @@ public abstract class PostgreSQLFamilySqlAstTranslator<T extends JdbcOperation> 
 					String whereSeparator = " ";
 					for ( ColumnValueBinding optimisticLockBinding : optionalTableUpdate.getOptimisticLockBindings() ) {
 						appendSql( whereSeparator );
+						whereSeparator = " and ";
 						if ( renderTenantRestriction( optimisticLockBinding, optionalTableUpdate.getTableName() ) ) {
 							continue;
 						}
-						optimisticLockBinding.getColumnReference()
-								.appendReadExpression( this, optionalTableUpdate.getTableName() );
-						appendSql( "=" );
-						optimisticLockBinding.getValueExpression().accept( this );
-						whereSeparator = " and ";
+						renderColumnRead( optimisticLockBinding.getColumnReference(), optionalTableUpdate.getTableName() );
+						renderRestrictionValue( optimisticLockBinding );
 					}
 				}
 			}

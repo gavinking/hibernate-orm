@@ -11,8 +11,9 @@ import org.hibernate.engine.spi.SessionFactoryImplementor;
 import org.hibernate.internal.util.MutableObject;
 import org.hibernate.metamodel.mapping.EntityMappingType;
 import org.hibernate.metamodel.mapping.MappingModelExpressible;
-import org.hibernate.metamodel.mapping.PluralAttributeMapping;
-import org.hibernate.metamodel.mapping.ValuedModelPart;
+import org.hibernate.metamodel.mapping.SelectableMapping;
+import org.hibernate.metamodel.mapping.transform.spi.ColumnValueTransformer;
+import org.hibernate.metamodel.mapping.transform.spi.ColumnValueTransformer.Equality;
 import org.hibernate.metamodel.model.domain.EntityDomainType;
 import org.hibernate.query.spi.DomainQueryExecutionContext;
 import org.hibernate.query.spi.QueryParameterImplementor;
@@ -26,34 +27,34 @@ import org.hibernate.query.sqm.spi.SqmParameterMappingModelResolutionAccess;
 import org.hibernate.query.sqm.sql.spi.SqmTranslation;
 import org.hibernate.query.sqm.sql.spi.SqmTranslator;
 import org.hibernate.query.sqm.sql.spi.SqmTranslationRequest;
-import org.hibernate.query.sqm.sql.internal.SqlAstQueryPartProcessingStateImpl;
 import org.hibernate.query.sqm.tree.spi.SqmDeleteOrUpdateStatement;
-import org.hibernate.query.sqm.tree.spi.delete.SqmDeleteStatement;
 import org.hibernate.query.sqm.tree.spi.expression.SqmParameter;
 import org.hibernate.query.sqm.tree.spi.from.SqmFromClause;
 import org.hibernate.query.sqm.tree.spi.select.SqmQuerySpec;
 import org.hibernate.query.sqm.tree.spi.select.SqmSelectClause;
 import org.hibernate.query.sqm.tree.spi.select.SqmSelectStatement;
+import org.hibernate.sql.ast.spi.query.expression.ColumnReference;
 import org.hibernate.sql.ast.spi.query.from.SqlAstJoinType;
-import org.hibernate.sql.ast.spi.translation.SqlAstTranslator;
 import org.hibernate.sql.ast.spi.query.from.TableGroup;
+import org.hibernate.sql.ast.spi.query.from.TableReference;
 import org.hibernate.sql.ast.spi.query.predicate.Predicate;
 import org.hibernate.sql.ast.spi.query.select.QuerySpec;
 import org.hibernate.sql.ast.spi.query.select.SelectStatement;
+import org.hibernate.sql.ast.spi.translation.SqlAstTranslator;
 import org.hibernate.sql.exec.spi.JdbcParameterBindings;
 import org.hibernate.sql.exec.spi.JdbcParametersList;
 import org.hibernate.sql.exec.spi.JdbcSelect;
-import org.hibernate.sql.results.graph.DomainResult;
-import org.hibernate.sql.results.graph.basic.BasicResult;
 import org.hibernate.sql.results.internal.RowTransformerArrayImpl;
 import org.hibernate.sql.results.internal.RowTransformerSingularReturnImpl;
+import org.hibernate.sql.results.internal.SqlSelectionImpl;
 import org.hibernate.sql.results.spi.ListResultsConsumer;
 import org.hibernate.sql.results.spi.RowTransformer;
 import org.jboss.logging.Logger;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+
+import jakarta.annotation.Nullable;
 
 /**
  * Helper used to generate the SELECT for selection of an entity's identifier, here specifically intended to be used
@@ -64,11 +65,46 @@ import java.util.Map;
 public class MatchingIdSelectionHelper {
 	private static final Logger LOG = Logger.getLogger( MatchingIdSelectionHelper.class );
 
-	/// Generates a query-spec for selecting all ids matching the restriction defined as part
-	/// of the user's update/delete query.  This query-spec is generally used:
-	///
-	///  * to select all the matching ids via JDBC - see {@link MatchingIdSelectionHelper#selectMatchingIds}
-	///  * as a sub-query restriction to insert rows into an "id table"
+	/// An ID table or CTE may carry a canonical key unchanged between tables.
+	/// Keep the transformation on the original reference used by the HQL restriction.
+	static ColumnReference matchingIdColumn(ColumnReference column) {
+		return storedIdEquality( column.getValueTransformer() ) == null
+				? column
+				: column.withoutValueTransformer();
+	}
+
+	static @Nullable Equality storedIdEquality(@Nullable ColumnValueTransformer transformer) {
+		final var equality = transformer == null ? null : transformer.getEqualityComparison();
+		return equality != null && equality.canCompareDirectlyWith( equality ) ? equality : null;
+	}
+
+	public static ColumnReference matchingIdColumn(TableReference table, SelectableMapping column) {
+		return matchingIdColumn( new ColumnReference( table, column ) );
+	}
+
+	/// Project the same keys for the ID CTE and for insertion into a temporary ID table.
+	public static QuerySpec createMatchingIdSelection(
+			EntityMappingType entity,
+			TableGroup group,
+			boolean queryRoot,
+			@Nullable Predicate restriction
+	) {
+		final var query = new QuerySpec( queryRoot, 1 );
+		query.getFromClause().addRoot( group );
+		query.getSelectClause().makeDistinct( group.hasRealJoins() );
+		entity.getIdentifierMapping().forEachSelectable( (index, selectable) -> {
+			final var table = group.resolveTableReference(
+					group.getNavigablePath(),
+					selectable.getContainingTableExpression()
+			);
+			final var column = matchingIdColumn( table, selectable );
+			query.getSelectClause().addSqlSelection( new SqlSelectionImpl( index, column ) );
+		} );
+		query.applyPredicate( restriction );
+		return query;
+	}
+
+	/// Select the matching keys for a data-modifying CTE.
 	public static SelectStatement generateMatchingIdSelectStatement(
 			EntityMappingType targetEntityDescriptor,
 			SqmDeleteOrUpdateStatement<?> sqmStatement,
@@ -84,34 +120,13 @@ public class MatchingIdSelectionHelper {
 			);
 		}
 
-		final QuerySpec idSelectionQuery = new QuerySpec( queryRoot, 1 );
-		idSelectionQuery.applyPredicate( restriction );
-
-		final TableGroup mutatingTableGroup = sqmConverter.getMutatingTableGroup();
-		idSelectionQuery.getFromClause().addRoot( mutatingTableGroup );
-
-		final List<DomainResult<?>> domainResults = new ArrayList<>();
-		sqmConverter.getProcessingStateStack().push(
-				new SqlAstQueryPartProcessingStateImpl(
-						idSelectionQuery,
-						sqmConverter.getCurrentProcessingState(),
-						sqmConverter.getSqlAstCreationState(),
-						sqmConverter.getCurrentClauseStack()::getCurrent,
-						false
-				)
-		);
-		targetEntityDescriptor.getIdentifierMapping().applySqlSelections(
-				mutatingTableGroup.getNavigablePath(),
+		final var mutatingTableGroup = sqmConverter.getMutatingTableGroup();
+		final var idSelectionQuery = createMatchingIdSelection(
+				targetEntityDescriptor,
 				mutatingTableGroup,
-				sqmConverter,
-				(selection, jdbcMapping) -> domainResults.add(
-					new BasicResult<>(
-							selection.getValuesArrayPosition(),
-							null,
-							jdbcMapping
-					) )
+				queryRoot,
+				restriction
 		);
-		sqmConverter.getProcessingStateStack().pop();
 
 		targetEntityDescriptor.getEntityPersister().applyBaseRestrictions(
 				idSelectionQuery::applyPredicate,
@@ -123,7 +138,7 @@ public class MatchingIdSelectionHelper {
 				sqmConverter
 		);
 
-		return new SelectStatement( idSelectionQuery, domainResults );
+		return new SelectStatement( idSelectionQuery );
 	}
 
 	/// Generates a query-spec for selecting all ids matching the restriction defined as part
@@ -173,32 +188,6 @@ public class MatchingIdSelectionHelper {
 						.getEntityDescriptor( sqmMutationStatement.getTarget().getModel().getHibernateEntityName() );
 		final SqmSelectStatement<?> sqmSelectStatement =
 				generateMatchingIdSelectStatement( sqmMutationStatement, entityDescriptor );
-		final SqmQuerySpec<?> sqmQuerySpec = sqmSelectStatement.getQuerySpec();
-
-		if ( sqmMutationStatement instanceof SqmDeleteStatement<?> ) {
-			// For delete statements we also want to collect FK values to execute collection table cleanups
-			entityDescriptor.visitSubTypeAttributeMappings(
-					attribute -> {
-						if ( attribute instanceof PluralAttributeMapping pluralAttribute ) {
-							if ( pluralAttribute.getSeparateCollectionTable() != null ) {
-								// Ensure that the FK target columns are available
-								final ValuedModelPart targetPart = pluralAttribute.getKeyDescriptor().getTargetPart();
-								final boolean useFkTarget = !targetPart.isEntityIdentifierMapping();
-								if ( useFkTarget ) {
-									targetPart.forEachSelectable( 0, (selectionIndex, selectableMapping) ->
-											sqmQuerySpec.getSelectClause().addSelection(
-													SelectableMappingExpressionConverter.forSelectableMapping(
-															sqmMutationStatement.getTarget(),
-															selectableMapping
-													)
-											)
-									);
-								}
-							}
-						}
-					}
-			);
-		}
 
 		final SqmTranslator<SelectStatement> translator = factory.getQueryEngine()
 				.getSqmTranslatorFactory()
@@ -241,8 +230,9 @@ public class MatchingIdSelectionHelper {
 		// Acquire a WRITE lock for the rows that are about to be modified
 		lockOptions.setLockMode( LockMode.WRITE );
 		// Visit the table joins and reset the lock mode if we encounter OUTER joins that are not supported
-		if ( jdbcEnvironment.getDialect().getLockingSupport().getMetadata().getOuterJoinLockingType()
-				== OuterJoinLockingType.UNSUPPORTED ) {
+		final var outerJoinLocking = jdbcEnvironment.getDialect().getLockingSupport().getMetadata().getOuterJoinLockingType();
+		if ( outerJoinLocking == OuterJoinLockingType.UNSUPPORTED
+				|| outerJoinLocking == OuterJoinLockingType.NON_NULL_TARGETS ) {
 			translation.getSqlAst().getQuerySpec().getFromClause().visitTableJoins(
 					tableJoin -> {
 						if ( tableJoin.isInitialized() && tableJoin.getJoinType() != SqlAstJoinType.INNER ) {

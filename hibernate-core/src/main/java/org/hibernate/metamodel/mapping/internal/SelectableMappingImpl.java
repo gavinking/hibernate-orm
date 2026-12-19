@@ -10,6 +10,7 @@ import org.hibernate.mapping.Selectable;
 import org.hibernate.metamodel.mapping.JdbcMapping;
 import org.hibernate.metamodel.mapping.SelectableMapping;
 import org.hibernate.metamodel.mapping.SelectablePath;
+import org.hibernate.metamodel.mapping.transform.spi.ColumnValueTransformer;
 import org.hibernate.metamodel.spi.RuntimeModelCreationContext;
 
 import static org.hibernate.internal.util.NullnessUtil.castNonNull;
@@ -22,8 +23,7 @@ public class SelectableMappingImpl extends SqlTypedMappingImpl implements Select
 	private final String containingTableExpression;
 	private final String selectionExpression;
 	private final SelectablePath selectablePath;
-	private final @Nullable String customReadExpression;
-	private final @Nullable String customWriteExpression;
+	private final @Nullable ColumnValueTransformer valueTransformer;
 	private final boolean isLob;
 	private final boolean nullable;
 	private final boolean insertable;
@@ -35,8 +35,7 @@ public class SelectableMappingImpl extends SqlTypedMappingImpl implements Select
 			String containingTableExpression,
 			String selectionExpression,
 			@Nullable SelectablePath selectablePath,
-			@Nullable String customReadExpression,
-			@Nullable String customWriteExpression,
+			@Nullable ColumnValueTransformer valueTransformer,
 			@Nullable Long length,
 			@Nullable Integer precision,
 			@Nullable Integer scale,
@@ -52,8 +51,7 @@ public class SelectableMappingImpl extends SqlTypedMappingImpl implements Select
 				containingTableExpression,
 				selectionExpression,
 				selectablePath,
-				customReadExpression,
-				customWriteExpression,
+				valueTransformer,
 				length,
 				null,
 				precision,
@@ -73,8 +71,7 @@ public class SelectableMappingImpl extends SqlTypedMappingImpl implements Select
 			String containingTableExpression,
 			String selectionExpression,
 			@Nullable SelectablePath selectablePath,
-			@Nullable String customReadExpression,
-			@Nullable String customWriteExpression,
+			@Nullable ColumnValueTransformer valueTransformer,
 			@Nullable Long length,
 			@Nullable Integer arrayLength,
 			@Nullable Integer precision,
@@ -93,8 +90,7 @@ public class SelectableMappingImpl extends SqlTypedMappingImpl implements Select
 		this.containingTableExpression = containingTableExpression.intern();
 		this.selectionExpression = selectionExpression.intern();
 		this.selectablePath = selectablePath == null ? new SelectablePath( selectionExpression ) : selectablePath;
-		this.customReadExpression = customReadExpression == null ? null : customReadExpression.intern();
-		this.customWriteExpression = customWriteExpression == null || isFormula ? null : customWriteExpression.intern();
+		this.valueTransformer = isFormula ? null : valueTransformer;
 		this.isLob = isLob;
 		this.nullable = nullable;
 		this.insertable = insertable;
@@ -126,6 +122,7 @@ public class SelectableMappingImpl extends SqlTypedMappingImpl implements Select
 		final SelectablePath selectablePath;
 		final boolean isLob;
 		final boolean isNullable;
+		final ColumnValueTransformer valueTransformer;
 		if ( selectable.isFormula() ) {
 			columnExpression =
 					selectable.getTemplate( dialect,
@@ -137,20 +134,23 @@ public class SelectableMappingImpl extends SqlTypedMappingImpl implements Select
 			temporalPrecision = null;
 			isNullable = true;
 			isLob = false;
+			valueTransformer = null;
 			assert propertyPath != null : "Property path must be non-null for formulas";
 			selectablePath = new SelectablePath( castNonNull( propertyPath ) );
 		}
 		else {
 			var column = (Column) selectable;
+			final var size = column.getColumnSize( creationContext.getDialect(), creationContext.getMetadata() );
 			columnExpression = selectable.getText( dialect );
-			length = column.getLength();
-			arrayLength = column.getArrayLength();
-			precision = column.getPrecision();
-			scale = column.getScale();
+			length = size.getLength();
+			arrayLength = size.getArrayLength();
+			precision = size.getPrecision();
+			scale = size.getScale();
 			temporalPrecision = column.getTemporalPrecision();
 
 			isNullable = !forceNotNullable && column.isNullable();
 			isLob = column.isSqlTypeLob( creationContext.getMetadata() );
+			valueTransformer = column.getValueTransformer( creationContext.getSessionFactory() );
 			selectablePath = parentPath == null
 					? null
 					: parentPath.append( column.getQuotedName( dialect ) );
@@ -159,9 +159,7 @@ public class SelectableMappingImpl extends SqlTypedMappingImpl implements Select
 				containingTableExpression,
 				columnExpression,
 				selectablePath,
-				selectable.getCustomReadExpression(),
-				selectable.getWriteExpr( jdbcMapping, dialect,
-						creationContext.getBootModel() ),
+				valueTransformer,
 				length,
 				arrayLength,
 				precision,
@@ -212,13 +210,8 @@ public class SelectableMappingImpl extends SqlTypedMappingImpl implements Select
 	}
 
 	@Override
-	public @Nullable String getCustomReadExpression() {
-		return customReadExpression;
-	}
-
-	@Override
-	public @Nullable String getCustomWriteExpression() {
-		return customWriteExpression;
+	public @Nullable ColumnValueTransformer getValueTransformer() {
+		return valueTransformer;
 	}
 
 	@Override
